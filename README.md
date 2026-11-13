@@ -110,7 +110,7 @@ The license is the [MIT License](LICENSE), © 2026 [Schnauzer Software Ltd](http
 An AI generated the code. See [AI-PROVENANCE.md](AI-PROVENANCE.md). Do not upstream this code into the
 SoEx core, which humans write. To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) gives the third-party attribution for the full
-transitive closure. All of these licenses are permissive. The target framework is `net10.0`.
+transitive closure. All of these licenses are permissive. The target frameworks are `net10.0` and `net11.0`.
 
 The test suite is in a separate private repository. To buy access to it, contact
 [support@schnauzersoftware.co.uk](mailto:support@schnauzersoftware.co.uk).
