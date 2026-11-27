@@ -65,9 +65,32 @@ public interface IWorkflowGateway
 | InProc | `InProcWorkflowGateway<I>` | Owns the instance registry. `CompletionAsync(id)` returns the results. |
 | Durable Task | `DurableTaskWorkflowGateway` | Uses the portable flow by default. For a native orchestration, give its name and an input factory. |
 | Temporal | `TemporalWorkflowGateway` | Uses a client and a task queue. Native workflows expose the same `RaiseEvent(name, payload)` signal. |
-| Elsa | `ElsaWorkflowGateway` | Starts a definition with the instance id as the correlation id. Resumes the parked bookmark by correlation. |
+| Elsa | `ElsaWorkflowGateway` | Starts a definition with the instance id as the correlation id. Resumes the parked bookmark by correlation. If the bookmark store cannot find the bookmark yet, the raise throws `WorkflowRaiseNotDeliveredException`. See [Retry a raise that was not delivered](#retry-a-raise-that-was-not-delivered). |
 | Restate | `RestateWorkflowGateway` | Uses the ingress HTTP API. Works across the language boundary into the Restate sidecar. |
 | Camunda 8 / Zeebe | `ZeebeWorkflowGateway` | Native flow only. `StartAsync` creates a BPMN process instance. `StartByMessageAsync` removes a duplicate start by message id within a TTL. `RaiseEventAsync` publishes a correlated message. |
+
+### Retry a raise that was not delivered
+
+`WorkflowRaiseNotDeliveredException` tells you that the instance waits on the event, but the runtime resumed
+nothing. The raise had no effect, so you can retry it safely. A retry with the same `raiseId` is not deduped,
+because the gateway does not record a raise that it did not deliver.
+
+On Elsa, this occurs when the bookmark store has not yet caught up with the bookmarks that the instance saved
+when it parked. Some persistence providers update their bookmark queries a short time after the write. A raise
+sent immediately after a park can then find no bookmark.
+
+Catch the exception and retry the raise after a short delay:
+
+```csharp
+try
+{
+    await gateway.RaiseEventAsync(instanceId, "account-verified", raiseId: "verified");
+}
+catch (WorkflowRaiseNotDeliveredException)
+{
+    // The raise had no effect. Retry it later with the same raise id.
+}
+```
 
 ## `IGatewayAuthorizer`
 

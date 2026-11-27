@@ -75,7 +75,7 @@ public sealed class ElsaWorkflowGateway(
                 ?? throw new InvalidOperationException($"instance '{instanceId}' is not waiting on '{eventName}'");
 
             ElsaResume resume = ElsaEventPayload.Resolve(bookmark, sealedPayload ?? []);
-            await services.GetRequiredService<IWorkflowResumer>().ResumeAsync(
+            var resumed = await services.GetRequiredService<IWorkflowResumer>().ResumeAsync(
                 new BookmarkFilter { WorkflowInstanceId = instance.Id, Name = eventName },
                 new ResumeBookmarkOptions
                 {
@@ -86,6 +86,17 @@ public sealed class ElsaWorkflowGateway(
                     },
                 },
                 default);
+
+            // The check above reads the bookmark from the instance's saved state, but the resumer queries the
+            // bookmark store, a separate store that can lag the instance store (for example an eventually
+            // consistent index). When the resumer finds no bookmark it resumes nothing and does not throw. Throw
+            // here so the caller sees the failure and can retry. Inside ApplyOnceAsync, the throw also leaves no
+            // record, so a retry with the same raise id resumes again and is not deduped.
+            if (!resumed.Any())
+            {
+                throw new WorkflowRaiseNotDeliveredException(instanceId, eventName);
+            }
+
             return [];
         }
 
