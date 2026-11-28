@@ -118,10 +118,10 @@ This section lists the open limits of SoEx.Workflow. Read them before you build 
   Create the table before you wire the EF Core lease registry. On SQLite:
   `CREATE TABLE Leases (InstanceId TEXT NOT NULL CONSTRAINT PK_Leases PRIMARY KEY, RenewedAt TEXT NOT NULL, ExpiresAt TEXT NOT NULL);`
   The RavenDB lease registry needs no change.
-- **Durable Task uses a preview SDK, verified on the emulator only.** The Durable Task adapter pins
-  `Microsoft.DurableTask.* 1.25.0-preview.1`. The tests run it against the DTS **emulator** only. A real
+- **Durable Task is verified on the emulator only.** The Durable Task adapter pins
+  `Microsoft.DurableTask.* 1.28.0`. The tests run it against the DTS **emulator** only. A real
   Azure Durable Task Scheduler is outside the tests. Here, "Durable Task works" means "the emulator
-  works". Validate against real DTS before you rely on it. Expect changes to the preview SDK.
+  works". Validate against real DTS before you rely on it.
 - **The Restate sidecar has a versioned wire contract. You build it by hand.** The .NET host and the
   Rust sidecar exchange a wire-contract version on each `/step` and `/terminate` call
   (`RestateWorkflowHost.WireVersion`). The host **refuses a mismatch**. Thus a stale sidecar binary

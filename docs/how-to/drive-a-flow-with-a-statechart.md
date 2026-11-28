@@ -23,11 +23,8 @@ Each of these works as it does for a hand-written step component.
 ## What you need
 
 - `SoEx.Workflow.Statecharts`. This package wraps
-  [statelyai/xstate-csharp](https://github.com/statelyai/xstate-csharp).
-- `XState` version `0.1.0-alpha`. `SoEx.Workflow.Statecharts` references this version. This package is
-  not on nuget.org. Pack it from [statelyai/xstate-csharp](https://github.com/statelyai/xstate-csharp)
-  at commit `f90200b`. Put it in a package source that your build can read. The metadata of the package
-  names the repository `statelyai/xstate-dotnet`. The public repository is `statelyai/xstate-csharp`.
+  [statelyai/xstate-dotnet](https://github.com/statelyai/xstate-dotnet).
+- `XState` version `0.1.0-beta.1`, from nuget.org. `SoEx.Workflow.Statecharts` references this version.
 - `XState.Scxml`, if you write your charts in SCXML. The adapter takes a machine as its input. Thus the
   adapter has no dependency on this package.
 
@@ -531,7 +528,7 @@ charts.
 | final state (`done`) | `Complete`, with the output of the machine **as JSON** |
 | `error` state | the step throws. The runtime retries the step. After the last attempt, it parks the instance with its key retained. |
 | active, with declared events | `WaitForEvent`, one branch for each declared event |
-| `after(...)` delayed transition | the durable `Timeout` of the wait. The timeout has no name. Its sealed continuation gives the machine the timer event `xstate.timer.<id>`. If more than one timer is pending, the wait arms the soonest one. |
+| `after(...)` delayed transition | the durable `Timeout` of the wait. The timeout has no name. Its sealed continuation gives the machine the timer event `xstate.timer.<timer name>`. If more than one timer is pending, the wait arms the soonest one. |
 | active, with no declared event and no pending timer | the step throws. Nothing can move the machine. |
 | `invoke` of a `StatechartCall` | the call runs in the step. Its result moves the machine in the same step. |
 | immediate raise | the machine continues in the same step, with no durable round trip |
@@ -563,7 +560,13 @@ JavaScript engine. After the step returns, nothing reads that engine.
 
 A wait needs at least one branch. A timer of the portable flow has a duration and no name. If a machine
 waits only on an `after(...)` transition, the step gives the wait an event branch with the name
-`xstate.timer.<timer id>`. This branch is a usual event branch. The runtime journals its name in clear
+`xstate.timer.<timer name>`. The timer name comes from the XState timer key:
+
+- A timer with an explicit id uses that id.
+- An id-less delayed raise uses `seq.<n>`, the sequence number that the machine gives it.
+- A built-in `after(...)` or timeout timer uses its event type and a short hash of its key, for example
+  `xstate.after.3f2a9c1b`. The hash comes from the structure of the chart only.
+ This branch is a usual event branch. The runtime journals its name in clear
 text, and the PII guard checks it, the same as other branch names. A caller who knows the name can raise
 it and fire the timer early.
 
@@ -606,6 +609,20 @@ their state correctly.
 
 ## Upgrade from an earlier version of this package
 
+### Upgrade to XState 0.1.0-beta.1
+
+This version references `XState` `0.1.0-beta.1` from nuget.org. The timer ledger of a persisted snapshot
+changed shape in that release, and XState refuses a snapshot in the earlier shape. A Statechart instance
+that parked under the earlier version of this package cannot resume after the upgrade.
+
+1. Stop new starts of Statechart flows on the earlier version.
+2. Let each Statechart instance in flight complete, or terminate it.
+3. Upgrade.
+
+The other flows of the host are not affected.
+
+### Upgrade to the asynchronous API
+
 This version changes the API of `StatechartStep` and `StatechartRouter`:
 
 1. Replace `Advance(step, data)` with `AdvanceAsync(step, data)`.
@@ -624,8 +641,8 @@ This version changes the API of `StatechartStep` and `StatechartRouter`:
    If a chart invokes a child machine, it now fails when you create the `StatechartStep`. In the earlier
    version, it failed at the first step.
 
-Instances in flight continue. A seed step from the earlier version holds the initial snapshot. The first
-step resumes it as before.
+Instances in flight continue across this API change. A seed step from the earlier version holds the
+initial snapshot. The first step resumes it as before.
 
 ## Supported runtimes
 

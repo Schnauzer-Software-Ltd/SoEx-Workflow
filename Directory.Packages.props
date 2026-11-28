@@ -16,24 +16,23 @@
     <PackageVersion Include="SoEx.Transport.InProc" Version="1.0.0-rc.1" />
   </ItemGroup>
 
-  <!-- Engine adapters: latest at first use (D5). -->
+  <!-- Runtime adapters. -->
   <ItemGroup>
     <!-- DTFx on the modern SDK (Durable Task Scheduler model; DTS emulator for local dev). -->
-    <PackageVersion Include="Microsoft.DurableTask.Worker" Version="1.25.0-preview.1" />
-    <PackageVersion Include="Microsoft.DurableTask.Client" Version="1.25.0-preview.1" />
-    <PackageVersion Include="Microsoft.DurableTask.Worker.AzureManaged" Version="1.25.0-preview.1" />
-    <PackageVersion Include="Microsoft.DurableTask.Client.AzureManaged" Version="1.25.0-preview.1" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.9" />
-    <PackageVersion Include="Temporalio" Version="1.15.0" />
+    <PackageVersion Include="Microsoft.DurableTask.Worker" Version="1.28.0" />
+    <PackageVersion Include="Microsoft.DurableTask.Client" Version="1.28.0" />
+    <PackageVersion Include="Microsoft.DurableTask.Worker.AzureManaged" Version="1.28.0" />
+    <PackageVersion Include="Microsoft.DurableTask.Client.AzureManaged" Version="1.28.0" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+    <PackageVersion Include="Temporalio" Version="1.22.0" />
     <!-- Zeebe (Camunda 8) gRPC community client — the job-worker SDK for the native BPMN flow. -->
     <PackageVersion Include="zb-client" Version="2.10.0" />
-    <PackageVersion Include="Elsa" Version="3.7.0" />
-    <!-- statelyai/xstate-csharp. NOT on nuget.org yet; served from the private feed, built from the
-         pinned commit f90200b (2026-09-11). Replace with the official package before any public publish. -->
-    <PackageVersion Include="XState" Version="0.1.0-alpha" />
-    <!-- Elsa EF Core persistence (matches core 3.7.0) — for the durable (SQLite) Elsa example host. -->
-    <PackageVersion Include="Elsa.Persistence.EFCore" Version="3.7.0" />
-    <PackageVersion Include="Elsa.Persistence.EFCore.Sqlite" Version="3.7.0" />
+    <PackageVersion Include="Elsa" Version="3.10.3" />
+    <!-- statelyai/xstate-dotnet, the official package on nuget.org. -->
+    <PackageVersion Include="XState" Version="0.1.0-beta.1" />
+    <!-- Elsa EF Core persistence (matches core 3.10.3) — for the durable (SQLite) Elsa example host. -->
+    <PackageVersion Include="Elsa.Persistence.EFCore" Version="3.10.3" />
+    <PackageVersion Include="Elsa.Persistence.EFCore.Sqlite" Version="3.10.3" />
   </ItemGroup>
 
   <!-- Durable key-store backends: production IInstanceKeyStore implementations (crypto-shred over a
@@ -41,8 +40,8 @@
        compare-exchange holding a master-key-wrapped data key, with Bouncy Castle for the AES-256-GCM. -->
   <ItemGroup>
     <PackageVersion Include="VaultSharp" Version="1.17.5.1" />
-    <PackageVersion Include="RavenDB.Client" Version="7.1.2" />
-    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <PackageVersion Include="RavenDB.Client" Version="7.2.9" />
+    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <!-- Durable ISubjectIndex over EF Core (provider-agnostic; the consumer supplies the DB provider). -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="10.0.15" />
     <!-- SQLite provider used by the PiiMaker example to back the EF Core subject index. -->

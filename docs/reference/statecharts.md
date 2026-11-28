@@ -214,8 +214,8 @@ carries. Declare both as known types of the message serializer.
 | `error` state | The step throws. The runtime retries the step under its retry policy. After the last attempt, the instance parks and keeps its key. |
 | active, with declared events | `WaitForEvent`, with one branch for each declared event |
 | active, with no declared event and no pending timer | The step throws. Nothing can move the machine. |
-| `after(...)` delayed transition | the durable `Timeout` of the wait. The timeout has no name. Its sealed continuation gives the machine the timer event `xstate.timer.<id>`. If more than one timer is pending, the wait arms the soonest one. |
-| `after(...)` only, with no declared event | `WaitForEvent` with one event branch named `xstate.timer.<id>`, and the timeout. The runtime journals the branch name in clear text, and the PII guard checks it. |
+| `after(...)` delayed transition | the durable `Timeout` of the wait. The timeout has no name. Its sealed continuation gives the machine the timer event `xstate.timer.<timer name>`. If more than one timer is pending, the wait arms the soonest one. |
+| `after(...)` only, with no declared event | `WaitForEvent` with one event branch named `xstate.timer.<timer name>`, and the timeout. The runtime journals the branch name in clear text, and the PII guard checks it. |
 | `invoke` of a `StatechartCall` | The call runs in the step. Its result moves the machine in the same step. |
 | immediate raise | The machine continues in the same step. |
 | entry, exit, and transition actions | They run in the step, under its retry and idempotency. |

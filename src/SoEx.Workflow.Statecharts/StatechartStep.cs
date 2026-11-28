@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using XState;
 using XState.Persistence;
@@ -176,7 +179,7 @@ public sealed class StatechartStep
         {
             if (step.EventName.Length > 0)
             {
-                state = await RunAsync(run, state, [], cause: null, EventFor(step.EventName, data), cancellationToken)
+                state = await RunAsync(run, state, [], cause: null, EventFor(step.EventName, data, snapshot.Timers), cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -210,14 +213,11 @@ public sealed class StatechartStep
         }
     }
 
-    // What one step accumulates while the machine runs: which machine, what the Manager handed in, and which
-    // timers the machine (re)started. A timer keeps its id when its state is re-entered, so the id alone cannot
-    // tell a fresh timer from the one that just fired.
+    // What one step runs with: which machine, and what the Manager handed in.
     private sealed class Run(IMachineLogic machine, object? services)
     {
         public IMachineLogic Machine { get; } = machine;
         public object? Services { get; } = services;
-        public HashSet<string> StartedTimers { get; } = new(StringComparer.Ordinal);
     }
 
     // Runs the machine until it waits: one macrostep for the event the step was given, then one for each
@@ -311,16 +311,11 @@ public sealed class StatechartStep
                     pending.Enqueue(raise.Event);
                     break;
 
-                case RaiseEffect delayed:
+                case RaiseEffect:
                     // A DELAYED self-raise is how the machine starts a timer — an `after` transition. Starting
                     // it already put it on the snapshot's timer ledger, which is what Route reads to arm the
-                    // durable timer. What this step must remember is THAT it started: a state that re-enters
-                    // starts its timer again under the same id, and that timer needs a fresh deadline.
-                    if (delayed.Id is { } timerId)
-                    {
-                        run.StartedTimers.Add(timerId);
-                    }
-
+                    // durable timer. A state that re-enters starts its timer again under the same key with a
+                    // new occurrence, and the occurrence is what gives the restarted timer a fresh deadline.
                     break;
 
                 case SpawnEffect { Logic: StatechartCall } spawn:
@@ -418,12 +413,12 @@ public sealed class StatechartStep
 
         // The timer ledger comes off the persisted snapshot rather than the live state: it is the same
         // ledger, already in plain-data form, and it is the form that survives into the next step.
-        PersistedTimer[] timers = [.. persisted.Timers.Values];
+        PersistedTimer[] timers = [.. persisted.Timers];
 
         // Captured once for the whole wait: every branch resumes from the same parked context, so reading it
         // out per branch would do identical work N times.
         string? captured = Capture(machine, state);
-        IReadOnlyDictionary<string, long> deadlines = Deadlines(timers, carried, run.StartedTimers);
+        IReadOnlyDictionary<string, long> deadlines = Deadlines(timers, carried);
 
         List<EventBranch> branches =
         [
@@ -471,6 +466,28 @@ public sealed class StatechartStep
     /// </summary>
     internal static string TimerEventName(string timerId) => TimerPrefix + timerId;
 
+    /// <summary>
+    /// The name a timer travels under. A timer started with an explicit id keeps that id. An id-less delayed
+    /// raise is numbered by the machine (<c>seq.N</c>). A built-in <c>after</c>/<c>timeout</c> timer has neither,
+    /// and XState identifies it by its event, so it gets the event type and a short hash of the serialized key:
+    /// stable across steps, safe as a runtime event name, and derived from the chart's structure only.
+    /// </summary>
+    internal static string TimerName(PersistedTimer timer) => TimerKey.For(timer.Id, timer.Seq, timer.Event) switch
+    {
+        TimerKey.ById byId => byId.Id,
+        TimerKey.BySeq bySeq => "seq." + bySeq.Seq.ToString(CultureInfo.InvariantCulture),
+        TimerKey.ByEvent byEvent => byEvent.Event.Type + "." + ShortHash(byEvent.Serialize()),
+        var other => ShortHash(other.Serialize()),
+    };
+
+    private static string ShortHash(string text) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)), 0, 4);
+
+    // A deadline belongs to one scheduling of a timer: the same timer restarted (a state re-entered) has a new
+    // occurrence, so it does not inherit the deadline of the timer it replaced.
+    private static string DeadlineKey(PersistedTimer timer) =>
+        TimerName(timer) + "#" + timer.Occurrence?.ToString(CultureInfo.InvariantCulture);
+
     private const string TimerPrefix = "xstate.timer.";
 
     /// <summary>
@@ -482,24 +499,37 @@ public sealed class StatechartStep
     /// no payload; a raiser has nothing to say about a deadline passing.
     /// </para>
     /// </summary>
-    private MachineEvent EventFor(string eventName, MachineEventData? data) =>
-        eventName.StartsWith(TimerPrefix, StringComparison.Ordinal)
-            ? new TimerEvent(eventName[TimerPrefix.Length..])
-            : new NamedEvent(eventName, Payload(data));
+    private MachineEvent EventFor(string eventName, MachineEventData? data, IReadOnlyList<PersistedTimer> timers)
+    {
+        if (!eventName.StartsWith(TimerPrefix, StringComparison.Ordinal))
+        {
+            return new NamedEvent(eventName, Payload(data));
+        }
 
-    // Keep the deadline a timer already had; give a newly started one its deadline from now. A timer this step
-    // started is new even when its id was carried: a re-entered state restarts its timer under the same id, and
-    // keeping the old deadline would arm the restarted timer with nothing left on it. A timer that has gone
-    // away since the last step drops out, so the carried set never grows stale entries.
+        // The timer is looked up on the ledger the step parked with, so the machine gets the exact key and
+        // occurrence it scheduled. A name that is no longer on the ledger is a stale firing; the machine ignores
+        // a key it does not hold, which is the same answer it gives any late timer.
+        string name = eventName[TimerPrefix.Length..];
+        PersistedTimer? timer = timers.FirstOrDefault(t => TimerName(t) == name);
+        return timer is null
+            ? new TimerEvent(new TimerKey.ById(name), null)
+            : new TimerEvent(TimerKey.For(timer.Id, timer.Seq, timer.Event), timer.Occurrence);
+    }
+
+    // Keep the deadline a timer already had; give a newly started one its deadline from now. A re-entered state
+    // restarts its timer under the same key with a new occurrence, so it misses the carried entry and gets a
+    // fresh deadline instead of one with nothing left on it. A timer that has gone away since the last step
+    // drops out, so the carried set never grows stale entries.
     private IReadOnlyDictionary<string, long> Deadlines(
-        PersistedTimer[] timers, IReadOnlyDictionary<string, long> carried, IReadOnlySet<string> started)
+        PersistedTimer[] timers, IReadOnlyDictionary<string, long> carried)
     {
         DateTimeOffset now = _options.Now();
         var next = new Dictionary<string, long>(StringComparer.Ordinal);
 
         foreach (PersistedTimer timer in timers)
         {
-            next[timer.Id] = !started.Contains(timer.Id) && carried.TryGetValue(timer.Id, out long existing)
+            string key = DeadlineKey(timer);
+            next[key] = carried.TryGetValue(key, out long existing)
                 ? existing
                 : now.AddMilliseconds(timer.DelayMs).UtcTicks;
         }
@@ -513,7 +543,7 @@ public sealed class StatechartStep
         (DateTimeOffset Due, string TimerId)? soonest = null;
         foreach (PersistedTimer timer in timers)
         {
-            if (!deadlines.TryGetValue(timer.Id, out long ticks))
+            if (!deadlines.TryGetValue(DeadlineKey(timer), out long ticks))
             {
                 continue;
             }
@@ -521,7 +551,7 @@ public sealed class StatechartStep
             var due = new DateTimeOffset(ticks, TimeSpan.Zero);
             if (soonest is null || due < soonest.Value.Due)
             {
-                soonest = (due, timer.Id);
+                soonest = (due, TimerName(timer));
             }
         }
 

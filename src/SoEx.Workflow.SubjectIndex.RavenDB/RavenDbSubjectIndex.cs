@@ -112,7 +112,7 @@ public sealed class RavenDbSubjectIndex : ISubjectIndex
             try
             {
                 using IDocumentSession session = _store.OpenSession();
-                session.Advanced.UseOptimisticConcurrency = true; // a racing edge-add on the same doc → retry, not clobber.
+                session.Advanced.OptimisticConcurrencyMode = OptimisticConcurrencyMode.Writes; // a racing edge-add on the same doc → retry, not clobber.
                 work(session);
                 session.SaveChanges();
                 return;
