@@ -9,7 +9,7 @@ name = "piimaker-sidecar"
 path = "src/main.rs"
 
 [dependencies]
-restate-sdk = "0.10"
+restate-sdk = "0.13"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
 serde = { version = "1", features = ["derive"] }
 # HTTP-only client (localhost callbacks to the .NET governed-step host); no TLS backend needed.

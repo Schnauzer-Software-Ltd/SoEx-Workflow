@@ -177,24 +177,15 @@ struct ActionDto {
     branches: Option<Vec<WaitBranch>>,
 }
 
-#[restate_sdk::workflow]
-#[name = "MembershipPortable"]
-trait MembershipPortable {
-    #[name = "run"]
-    async fn run(seed: String) -> Result<String, HandlerError>;
-
-    #[name = "raise_event"]
-    #[shared]
-    async fn raise_event(req: Json<RaiseEvent>) -> Result<(), HandlerError>;
-}
-
-struct MembershipPortableImpl {
+struct MembershipPortable {
     client: reqwest::Client,
     step_url: String,
     token: String,
 }
 
-impl MembershipPortable for MembershipPortableImpl {
+#[restate_sdk::workflow(name = "MembershipPortable")]
+impl MembershipPortable {
+    #[handler(name = "run")]
     async fn run(&self, ctx: WorkflowContext<'_>, seed: String) -> Result<String, HandlerError> {
         let exec_key = ctx.key().to_string();
         let instance_id = logical_instance(&exec_key);
@@ -318,6 +309,7 @@ impl MembershipPortable for MembershipPortableImpl {
         }
     }
 
+    #[handler(name = "raise_event")]
     async fn raise_event(&self, ctx: SharedWorkflowContext<'_>, req: Json<RaiseEvent>) -> Result<(), HandlerError> {
         let RaiseEvent { name, payload } = req.into_inner();
         resolve_once(&ctx, name, payload).await?;
@@ -375,24 +367,15 @@ async fn gov_terminate(ctx: &WorkflowContext<'_>, client: reqwest::Client, url: 
 
 // ---- native onboarding --------------------------------------------------------------------
 
-#[restate_sdk::workflow]
-#[name = "MembershipOnboard"]
-trait MembershipOnboard {
-    #[name = "run"]
-    async fn run(seed: String) -> Result<String, HandlerError>;
-
-    #[name = "raise_event"]
-    #[shared]
-    async fn raise_event(req: Json<RaiseEvent>) -> Result<(), HandlerError>;
-}
-
-struct MembershipOnboardImpl {
+struct MembershipOnboard {
     client: reqwest::Client,
     step_url: String,
     token: String,
 }
 
-impl MembershipOnboard for MembershipOnboardImpl {
+#[restate_sdk::workflow(name = "MembershipOnboard")]
+impl MembershipOnboard {
+    #[handler(name = "run")]
     async fn run(&self, ctx: WorkflowContext<'_>, seed: String) -> Result<String, HandlerError> {
         let instance_id = logical_instance(&ctx.key().to_string());
 
@@ -412,6 +395,7 @@ impl MembershipOnboard for MembershipOnboardImpl {
         Ok("assigned".to_string())
     }
 
+    #[handler(name = "raise_event")]
     async fn raise_event(&self, ctx: SharedWorkflowContext<'_>, req: Json<RaiseEvent>) -> Result<(), HandlerError> {
         let RaiseEvent { name, payload } = req.into_inner();
         resolve_once(&ctx, name, payload).await?;
@@ -424,20 +408,15 @@ impl MembershipOnboard for MembershipOnboardImpl {
 // awaited immediately). So each revocation is a service call the offboarding workflow issues in parallel
 // and joins; this handler performs the one governed step.
 
-#[restate_sdk::service]
-#[name = "MembershipRevoke"]
-trait MembershipRevoke {
-    #[name = "revoke"]
-    async fn revoke(req: Json<GovStepRequest>) -> Result<(), HandlerError>;
-}
-
-struct MembershipRevokeImpl {
+struct MembershipRevoke {
     client: reqwest::Client,
     step_url: String,
     token: String,
 }
 
-impl MembershipRevoke for MembershipRevokeImpl {
+#[restate_sdk::service(name = "MembershipRevoke")]
+impl MembershipRevoke {
+    #[handler(name = "revoke")]
     async fn revoke(&self, ctx: Context<'_>, req: Json<GovStepRequest>) -> Result<(), HandlerError> {
         let req = req.into_inner();
         let (client, url, token) = (self.client.clone(), self.step_url.clone(), self.token.clone());
@@ -453,20 +432,15 @@ impl MembershipRevoke for MembershipRevokeImpl {
 
 // ---- native offboarding (parallel fan-out) ------------------------------------------------
 
-#[restate_sdk::workflow]
-#[name = "MembershipOffboard"]
-trait MembershipOffboard {
-    #[name = "run"]
-    async fn run(seed: String) -> Result<String, HandlerError>;
-}
-
-struct MembershipOffboardImpl {
+struct MembershipOffboard {
     client: reqwest::Client,
     step_url: String,
     token: String,
 }
 
-impl MembershipOffboard for MembershipOffboardImpl {
+#[restate_sdk::workflow(name = "MembershipOffboard")]
+impl MembershipOffboard {
+    #[handler(name = "run")]
     async fn run(&self, ctx: WorkflowContext<'_>, seed: String) -> Result<String, HandlerError> {
         let instance_id = logical_instance(&ctx.key().to_string());
         let systems = ["mail", "vpn", "billing-portal", "wiki"];
@@ -504,17 +478,17 @@ async fn main() {
     let bind = std::env::var("BIND").unwrap_or_else(|_| "127.0.0.1:9081".to_string());
     let token = std::env::var("STEP_TOKEN").expect("STEP_TOKEN must be set (shared secret for the .NET step host)");
 
-    let portable = MembershipPortableImpl { client: reqwest::Client::new(), step_url: portable_step_url, token: token.clone() };
-    let onboard = MembershipOnboardImpl { client: reqwest::Client::new(), step_url: step_url.clone(), token: token.clone() };
-    let offboard = MembershipOffboardImpl { client: reqwest::Client::new(), step_url: step_url.clone(), token: token.clone() };
-    let revoke = MembershipRevokeImpl { client: reqwest::Client::new(), step_url, token };
+    let portable = MembershipPortable { client: reqwest::Client::new(), step_url: portable_step_url, token: token.clone() };
+    let onboard = MembershipOnboard { client: reqwest::Client::new(), step_url: step_url.clone(), token: token.clone() };
+    let offboard = MembershipOffboard { client: reqwest::Client::new(), step_url: step_url.clone(), token: token.clone() };
+    let revoke = MembershipRevoke { client: reqwest::Client::new(), step_url, token };
 
     HttpServer::new(
         Endpoint::builder()
-            .bind(portable.serve())
-            .bind(onboard.serve())
-            .bind(offboard.serve())
-            .bind(revoke.serve())
+            .bind(portable)
+            .bind(onboard)
+            .bind(offboard)
+            .bind(revoke)
             .build(),
     )
     .listen_and_serve(bind.parse().expect("invalid BIND address"))

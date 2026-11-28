@@ -9,7 +9,7 @@ name = "restate-sidecar"
 path = "src/main.rs"
 
 [dependencies]
-restate-sdk = "0.10"
+restate-sdk = "0.13"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
 serde = { version = "1", features = ["derive"] }
 # Callbacks to the .NET step host. Plain HTTP by default (loopback); the rustls backend lets STEP_URL be

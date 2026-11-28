@@ -252,24 +252,15 @@ async fn call_terminate(client: &reqwest::Client, step_url: &str, token: &str, r
     Ok(())
 }
 
-#[restate_sdk::workflow]
-#[name = "OnboardWorkflow"]
-trait OnboardWorkflow {
-    #[name = "run"]
-    async fn run(seed: String) -> Result<String, HandlerError>;
-
-    #[name = "raise_event"]
-    #[shared]
-    async fn raise_event(req: Json<RaiseEvent>) -> Result<(), HandlerError>;
-}
-
-struct OnboardWorkflowImpl {
+struct OnboardWorkflow {
     client: reqwest::Client,
     step_url: String,
     token: String,
 }
 
-impl OnboardWorkflow for OnboardWorkflowImpl {
+#[restate_sdk::workflow(name = "OnboardWorkflow")]
+impl OnboardWorkflow {
+    #[handler(name = "run")]
     async fn run(&self, ctx: WorkflowContext<'_>, seed: String) -> Result<String, HandlerError> {
         // The Restate workflow id is unique per execution; continue-as-new appends a `~<seq>`
         // generation suffix for a fresh journal. The logical instance id is the base before the first `~`,
@@ -416,6 +407,7 @@ impl OnboardWorkflow for OnboardWorkflowImpl {
         }
     }
 
+    #[handler(name = "raise_event")]
     async fn raise_event(
         &self,
         ctx: SharedWorkflowContext<'_>,
@@ -477,24 +469,13 @@ struct GovTerminateRequest {
     instance_id: String,
 }
 
-#[restate_sdk::workflow]
-#[name = "NativeOnboardWorkflow"]
-trait NativeOnboardWorkflow {
-    #[name = "run"]
-    async fn run(seed: String) -> Result<String, HandlerError>;
-
-    #[name = "raise_event"]
-    #[shared]
-    async fn raise_event(req: Json<RaiseEvent>) -> Result<(), HandlerError>;
-}
-
-struct NativeOnboardWorkflowImpl {
+struct NativeOnboardWorkflow {
     client: reqwest::Client,
     step_url: String,
     token: String,
 }
 
-impl NativeOnboardWorkflowImpl {
+impl NativeOnboardWorkflow {
     /// Crypto-shred the instance through the .NET termination hook. Idempotent: the .NET side no-ops on an
     /// already-destroyed key, so the success path and the failure-path catch can both call it safely.
     /// `journal_name` keeps the two call sites distinct durable entries (a deterministic replay requirement).
@@ -513,7 +494,9 @@ impl NativeOnboardWorkflowImpl {
     }
 }
 
-impl NativeOnboardWorkflow for NativeOnboardWorkflowImpl {
+#[restate_sdk::workflow(name = "NativeOnboardWorkflow")]
+impl NativeOnboardWorkflow {
+    #[handler(name = "run")]
     async fn run(&self, ctx: WorkflowContext<'_>, seed: String) -> Result<String, HandlerError> {
         // The logical instance id (for keying/governance) is the base before any `~<gen>` suffix,
         // so the per-instance key survives continue-as-new and is shredded only at the real termination.
@@ -569,6 +552,7 @@ impl NativeOnboardWorkflow for NativeOnboardWorkflowImpl {
         }
     }
 
+    #[handler(name = "raise_event")]
     async fn raise_event(
         &self,
         ctx: SharedWorkflowContext<'_>,
@@ -612,20 +596,20 @@ async fn main() {
     let token = std::env::var("STEP_TOKEN")
         .expect("STEP_TOKEN must be set (shared secret for the .NET step host)");
 
-    let generic = OnboardWorkflowImpl {
+    let generic = OnboardWorkflow {
         client: build_client(),
         step_url: step_url.clone(),
         token: token.clone(),
     };
-    let native = NativeOnboardWorkflowImpl {
+    let native = NativeOnboardWorkflow {
         client: build_client(),
         step_url,
         token,
     };
     HttpServer::new(
         Endpoint::builder()
-            .bind(generic.serve())
-            .bind(native.serve())
+            .bind(generic)
+            .bind(native)
             .build(),
     )
     .listen_and_serve(bind.parse().expect("invalid BIND address"))
