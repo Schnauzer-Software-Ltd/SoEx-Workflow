@@ -29,8 +29,8 @@ DTS_IMG="${DTS_IMG:-mcr.microsoft.com/dts/dts-emulator:latest}"
 RESTATE_IMG="${RESTATE_IMG:-ghcr.io/restatedev/restate:latest}"
 OPENBAO_IMG="${OPENBAO_IMG:-openbao/openbao:latest}"
 RAVENDB_IMG="${RAVENDB_IMG:-ravendb/ravendb:latest}"
-CAMUNDA_IMG="${CAMUNDA_IMG:-camunda/camunda:8.8.27}"   # concrete patch (no rolling 8.8 tag); override to bump
-ELASTIC_IMG="${ELASTIC_IMG:-docker.elastic.co/elasticsearch/elasticsearch:8.19.5}"   # Camunda 8.8 needs ES 8.19+
+CAMUNDA_IMG="${CAMUNDA_IMG:-camunda/camunda:8.10.12}"   # concrete patch (no rolling minor tag); override to bump
+ELASTIC_IMG="${ELASTIC_IMG:-docker.elastic.co/elasticsearch/elasticsearch:8.19.5}"   # Camunda 8.8+ needs ES 8.19+
 
 declare -A PORT=( [inproc]=5001 [temporal]=5002 [durabletask]=5003 [restate]=5004 [elsa]=5005 [zeebe]=5006 )
 declare -A HOSTDIR=( [inproc]=InProc [temporal]=Temporal [durabletask]=DurableTask [restate]=Restate [elsa]=Elsa [zeebe]=Zeebe )
@@ -120,7 +120,7 @@ prov_ravendb() {
 }
 
 prov_zeebe() {
-  # Camunda 8.8 orchestration cluster needs secondary storage for the v2 REST/Operate read model the Zeebe
+  # The Camunda 8 orchestration cluster (8.8+) needs secondary storage for the v2 REST/Operate read model the Zeebe
   # host polls (/v2/variables/search): one Elasticsearch + one camunda container. ~2 GB RAM. REST/Operate
   # remapped to 8090, gRPC gateway 26500.
   docker network inspect piimaker-c8 >/dev/null 2>&1 || { log "creating docker network piimaker-c8"; docker network create piimaker-c8 >/dev/null; }
