@@ -1,0 +1,29 @@
+<Project>
+  <!--
+    build.sh copies this file into the root of the json-everything checkout. MSBuild imports it after
+    each project file, so these settings replace the upstream ones:
+    - Each package version gets a fourth part, $(LocalRevision), so that it cannot be confused with a
+      nuget.org release of the same version, in the package cache or anywhere else.
+    - The package licence is the MIT licence of the source, and the package carries that LICENSE file.
+      The OSMFEULA.txt file that the upstream nuget.org packages carry is left out.
+    The assembly name, assembly version, and strong-name key do not change, so assemblies that were
+    compiled against the nuget.org packages (Elsa) load these builds unchanged.
+  -->
+  <PropertyGroup Condition="'$(LocalRevision)' != ''">
+    <Version>$(Version).$(LocalRevision)</Version>
+    <PackageVersion>$(Version)</PackageVersion>
+    <PackageLicenseFile></PackageLicenseFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(LocalRevision)' != ''">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <Target Name="LeaveOutMaintenanceFeeAgreement" BeforeTargets="_GetPackageFiles" Condition="'$(LocalRevision)' != ''">
+    <ItemGroup>
+      <None Remove="@(None)" Condition="'%(Filename)%(Extension)' == 'OSMFEULA.txt'" />
+    </ItemGroup>
+  </Target>
+</Project>

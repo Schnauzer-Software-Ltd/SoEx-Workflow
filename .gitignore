@@ -21,3 +21,6 @@ artifacts/
 .idea/
 
 .DS_Store
+
+# Packages that eng/json-everything/build.sh builds from source. Each clone builds its own.
+eng/local-feed/*.nupkg

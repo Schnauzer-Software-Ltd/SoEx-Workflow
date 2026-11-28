@@ -33,6 +33,12 @@
     <!-- Elsa EF Core persistence (matches core 3.10.3) — for the durable (SQLite) Elsa example host. -->
     <PackageVersion Include="Elsa.Persistence.EFCore" Version="3.10.3" />
     <PackageVersion Include="Elsa.Persistence.EFCore.Sqlite" Version="3.10.3" />
+    <!-- Elsa depends on json-everything. These are builds of its MIT source, made by
+         eng/json-everything/build.sh into eng/local-feed (see nuget.config). The nuget.org builds
+         come with a maintenance-fee agreement; builds from source do not. -->
+    <PackageVersion Include="JsonSchema.Net" Version="9.4.0.1001" />
+    <PackageVersion Include="JsonPointer.Net" Version="7.0.2.1001" />
+    <PackageVersion Include="Json.More.Net" Version="3.0.1.1001" />
   </ItemGroup>
 
   <!-- Durable key-store backends: production IInstanceKeyStore implementations (crypto-shred over a

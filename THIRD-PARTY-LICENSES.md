@@ -1,6 +1,6 @@
 # Third-party licenses
 
-Attribution for the third-party dependencies of **SoEx.Workflow** (the public product repo). Lists the full *transitive* dependency closure of the shipped artifacts — the .NET adapter packages and the Rust Restate sidecar. Every dependency can be taken under a permissive license (MIT, BSD-2/3-Clause, Apache-2.0, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0); none imposes a copyleft obligation. A few crates are multi-licensed `… OR LGPL` — the permissive option is always available, so no copyleft applies. Three .NET packages pulled in by Elsa ship their nuget.org binaries under a maintenance-fee agreement; see **§** in the notes.
+Attribution for the third-party dependencies of **SoEx.Workflow** (the public product repo). Lists the full *transitive* dependency closure of the shipped artifacts — the .NET adapter packages and the Rust Restate sidecar. Every dependency can be taken under a permissive license (MIT, BSD-2/3-Clause, Apache-2.0, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0); none imposes a copyleft obligation. A few crates are multi-licensed `… OR LGPL` — the permissive option is always available, so no copyleft applies. Three .NET packages pulled in by Elsa are built from source in this repository; see **§** in the notes.
 
 Generated 2026-11-28. .NET licenses are read from each package's `.nuspec` `<license>` expression in the local NuGet cache; Rust licenses from each crate's `Cargo.toml` `license` field. See [How this was generated](#how-this-was-generated) to reproduce. Test-only dependencies (in the private tests repo) are out of scope — they are not distributed.
 
@@ -8,7 +8,7 @@ Generated 2026-11-28. .NET licenses are read from each package's `.nuspec` `<lic
 
 | License | .NET | Rust | Total |
 |---|---:|---:|---:|
-| MIT | 154 | 42 | 196 |
+| MIT | 157 | 42 | 199 |
 | MIT OR Apache-2.0 |  | 188 | 188 |
 | Apache-2.0 | 18 | 7 | 25 |
 | Unicode-3.0 |  | 18 | 18 |
@@ -16,7 +16,6 @@ Generated 2026-11-28. .NET licenses are read from each package's `.nuspec` `<lic
 | BSD-2-Clause | 9 |  | 9 |
 | BSD-3-Clause | 4 | 3 | 7 |
 | MIT OR Unlicense |  | 7 | 7 |
-| MIT (binary release under the OSMF EULA) | 3 |  | 3 |
 | MIT OR Apache-2.0 OR ISC |  | 3 | 3 |
 | MIT OR Apache-2.0 OR Zlib |  | 3 | 3 |
 | ISC |  | 2 | 2 |
@@ -36,7 +35,7 @@ Generated 2026-11-28. .NET licenses are read from each package's `.nuspec` `<lic
 
 Transitive closure of the 20 product projects (188 packages).
 
-### MIT (154)
+### MIT (157)
 
 - Autofac 9.3.4
 - Azure.Core 1.53.0
@@ -73,6 +72,9 @@ Transitive closure of the 20 product projects (188 packages).
 - FastEndpoints.Swagger 8.2.0
 - Humanizer.Core 3.0.10
 - JetBrains.Annotations 2025.2.4
+- Json.More.Net 3.0.1.1001 §
+- JsonPointer.Net 7.0.2.1001 §
+- JsonSchema.Net 9.4.0.1001 §
 - Lambda2Js.Signed 3.1.4 †
 - LinqKit.Core 1.2.11
 - Microsoft.AspNetCore.Authentication.JwtBearer 10.0.9
@@ -232,12 +234,6 @@ Transitive closure of the 20 product projects (188 packages).
 - Google.Protobuf 3.26.1
 - Google.Protobuf 3.33.0
 - Snappier 1.3.1
-
-### MIT (binary release under the OSMF EULA) (3)
-
-- Json.More.Net 3.0.1 §
-- JsonPointer.Net 7.0.2 §
-- JsonSchema.Net 9.4.0 §
 
 ## Rust dependencies (Cargo) — Restate sidecar
 
@@ -607,7 +603,7 @@ Transitive closure of `restate-sidecar-rs` (299 crates).
 
 **‡** — crate not present in the local Cargo cache because it is platform-gated (wasm32 / windows targets) or a build-time code-generation dependency of `restate-sdk` (`wit-*`, `wasm-*`), so it is **not compiled into the Linux binary**. Its SPDX is taken from crates.io and listed for completeness. The bytecodealliance `wit-*`/`wasm-*` crates carry the `Apache-2.0 WITH LLVM-exception` identifier.
 
-**§** — `JsonSchema.Net`, `JsonPointer.Net` and `Json.More.Net` (json-everything), pulled in by `Elsa.Workflows.Core`, are MIT-licensed source. Their nuget.org binary releases come with the Open Source Maintenance Fee agreement (`OSMFEULA.txt` in each package): a user with annual gross revenue of US$10,000 or more who uses the binaries in revenue-generating activities is asked to pay a monthly maintenance fee. The agreement states that the fee is not a license fee, that the MIT license governs where the two conflict, and that self-compiled binaries are outside it. Only the Elsa adapter depends on them.
+**§** — `JsonSchema.Net`, `JsonPointer.Net` and `Json.More.Net` (json-everything), pulled in by `Elsa.Workflows.Core`, are built from their MIT source by `eng/json-everything/build.sh` and restored from `eng/local-feed` (versions with a fourth part, `.1001`). Their nuget.org binary releases come with the Open Source Maintenance Fee agreement (`OSMFEULA.txt`), which states that self-compiled binaries are outside it; the local builds leave that file out and carry the MIT `LICENSE`. Only the Elsa adapter depends on them. A consumer of a packed Elsa adapter restores these versions, so a feed that serves the adapter must also serve the three packages. The [Elsa adapter README](src/SoEx.Workflow.Runtime.Elsa/README.md#the-json-everything-packages) gives the reason and tells a consumer how to use the nuget.org packages instead.
 
 **Not a consumed library:** the Restate *server* (`ghcr.io/restatedev/restate`) is run as an external service for Tier-2 testing and is licensed under the **Business Source License 1.1** (BSL). It is not linked or redistributed here — only the MIT-licensed `restate-sdk` crate is. The Azure Durable Task Scheduler emulator is likewise an external dev service, not a consumed library.
 

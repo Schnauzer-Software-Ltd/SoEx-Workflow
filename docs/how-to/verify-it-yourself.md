@@ -14,14 +14,22 @@ a failure. Check for that cause first.
 
 ## What to run
 
-1. Build the product: `dotnet build SoEx.Workflow.sln`.
-2. Build the examples: `dotnet build examples/SoEx.Workflow.Examples.sln`.
-3. If you test Restate, run `cargo build --release` in `examples/PiiMaker/Hosts/Restate/sidecar-rs`.
+1. Build the json-everything packages one time in each clone: `eng/json-everything/build.sh`.
+
+   The Elsa adapter depends on `JsonSchema.Net`, `JsonPointer.Net`, and `Json.More.Net`. The script
+   builds these three packages from their MIT source and puts them in `eng/local-feed`. The
+   `nuget.config` of the repository takes these three packages from that folder only. If you do not run
+   the script, restore fails with `NU1101` for `JsonSchema.Net`. The script needs bash, git, the .NET 10
+   SDK, and unzip. The [Elsa adapter README](../../src/SoEx.Workflow.Runtime.Elsa/README.md#the-json-everything-packages)
+   gives the reason.
+2. Build the product: `dotnet build SoEx.Workflow.sln`.
+3. Build the examples: `dotnet build examples/SoEx.Workflow.Examples.sln`.
+4. If you test Restate, run `cargo build --release` in `examples/PiiMaker/Hosts/Restate/sidecar-rs`.
 
    This command builds the example sidecar. The Restate example host builds this sidecar only when the
    binary is absent. See trap 1. The example hosts use the example sidecar only. The framework sidecar in
    `src/SoEx.Workflow.Runtime.Restate/restate-sidecar-rs` is a different binary.
-4. Start the example hosts that you need.
+5. Start the example hosts that you need.
 
    Each `examples/PiiMaker/Hosts/<Runtime>` folder starts the same consumer system as a small web control
    panel. Each host serves these plain HTTP endpoints, and some more:
@@ -30,7 +38,7 @@ a failure. Check for that cause first.
    - `GET /example/status/{id}`, which returns `{instanceId, keyLive}`
    - `POST /example/erase`
    - `GET /example/host`
-5. Send requests to the hosts with a tool of your choice.
+6. Send requests to the hosts with a tool of your choice.
 
 [`examples/dev/smoke-all-hosts.sh`](../../examples/dev/smoke-all-hosts.sh) is a worked end-to-end test. On
 each runtime, it does one full path:
