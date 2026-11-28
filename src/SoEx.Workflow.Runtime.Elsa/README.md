@@ -17,6 +17,12 @@ package). Under this agreement, a user with an annual gross revenue of US$10,000
 binaries in revenue-generating activities is asked to pay a monthly maintenance fee. The agreement does
 not apply to binaries that you compile yourself.
 
+The [Open Source Maintenance Fee website](https://opensourcemaintenancefee.org/consumers/which/) says
+that the fee applies only to direct dependencies, and not to transitive dependencies. The agreement text
+in `OSMFEULA.txt` does not contain this exception. It says:
+
+> By accessing or using the Binary Release, User agrees to be bound by the terms of this Agreement.
+
 This adapter does not reference the nuget.org binaries. It references builds of the same source that
 [`eng/json-everything/build.sh`](../../eng/json-everything/build.sh) makes:
 
