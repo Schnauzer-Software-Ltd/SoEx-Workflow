@@ -7,9 +7,9 @@ The governed core is the set of `SoEx.Workflow` types that both consumption mode
 three namespaces:
 
 - `SoEx.Workflow`: the core types.
-- `SoEx.Workflow.Runtime.InMemory`: the in-process implementations.
+- `SoEx.Workflow.Runtime.InMemory`: the in-memory implementations.
 - `SoEx.Transport.Workflow`: the workflow binding, transport, channel, endpoint, and `WorkflowListeners`.
-  The `SoEx.Transport.Workflow` package contains this namespace. It is one of the `SoEx.Transport.*`
+  The `SoEx.Transport.Workflow` package holds this namespace. It is one of the `SoEx.Transport.*`
   transports.
 
 ## `GovernedStep<I>`
@@ -21,7 +21,7 @@ operations:
 - It mints the per-instance key.
 - It indexes the subject.
 - If you wire an idempotency store, it applies each step effect one time for each
-  `(InstanceId, DtoType, Sequence)` triple. An at-least-once redelivery then has no second effect.
+  `(InstanceId, DtoType, Sequence)` triple. An at-least-once redelivery thus causes one effect.
 - If you wire a lease registry, it renews the lease of the instance after the step completes.
 
 ```csharp
@@ -43,57 +43,67 @@ public GovernedStep<I>(
 
 | Member | Description |
 |---|---|
-| `Task<T> ExecuteAsync<T>(StepContext context, object stepDto, byte[]? sealedEventData = null)` | Dispatches one governed step and returns the typed result `T` of the component. A native flow that received an event gives the sealed data here. The second parameter of the step operation receives that data. |
-| `byte[] SealStep(string instanceId, object stepDto, byte[]? ambientContext = null)` | Mints the key on first use and seals a step DTO with it. Returns the sealed seed or payload. |
-| `byte[] SealEventData(string instanceId, object eventData)` | Mints the key and seals raise-time event data with it. A raiser uses this form to give data to the continuation that the flow declared. The method refuses the call if the step operation has no parameter for event data. |
+| `Task<TResult> ExecuteAsync<TResult>(StepContext ctx, object stepDto, byte[]? sealedEventData = null)` | Dispatches one governed step. Returns the typed result `TResult` of the component. A non-generic overload returns `Task<object?>`. A native flow gives the sealed event data here after it receives an event. The second parameter of the step operation receives that data. |
+| `byte[] SealStep(string instanceId, object stepDto, byte[]? ambientContext = null)` | Mints the key on first use. Seals a step DTO with that key. Returns the sealed seed or payload. |
+| `byte[] SealEventData(string instanceId, object eventData)` | Mints the key. Seals raise-time event data with that key. A raiser uses this form to give data to the continuation that the flow declared. If the step operation has no parameter for event data, or the data is not of the declared type, the method throws `InvalidOperationException`. |
 | `bool AcceptsEventData` | Is `true` if the step operation declares the second parameter. |
-| `T UnsealStep<T>(string instanceId, byte[] sealed)` | Decrypts a sealed payload to a typed DTO. The key must be live. |
-| `byte[] AmbientOf(string instanceId, byte[] sealed)` | Gets the ambient bytes from a sealed payload. Throws `InvalidOperationException` after the crypto-shred of the key. |
-| `byte[]? EnrollSubjects(string instanceId, byte[]? ambient, WorkflowAction action)` | Adds the subjects that an action declared to the subject context of the step. It indexes them immediately. It returns the ambient bytes that seal each continuation after this step. Portable drivers call this method after the step returns and before they guard or flatten the action. See [`WorkflowAction`](workflow-action.md#enrolling-a-subject-the-step-learned). |
+| `T UnsealStep<T>(string instanceId, byte[] sealedEnvelope)` | Decrypts a sealed payload to a typed DTO. The key must be live. |
+| `byte[]? AmbientOf(string instanceId, byte[] sealedEnvelope)` | Gets the ambient bytes from a sealed payload. After the crypto-shred of the key, it throws. The shipped key stores throw `InvalidOperationException`. |
+| `byte[]? EnrollSubjects(string instanceId, byte[]? ambient, WorkflowAction action)` | Adds the subjects that an action declared to the subject context of the step. Indexes them immediately. Returns the ambient bytes that seal each continuation after this step. A portable driver calls this method after the step returns. The call comes before the driver guards or flattens the action. See [`WorkflowAction`](workflow-action.md#enrolling-a-subject-the-step-learned). |
 | `IMessageSerializer Serializer` | The serializer of this step. |
 
-`operationName` selects the step operation when the contract has more than one operation. For a contract
-with one operation, omit it. `subjectMatcher` replaces the default clear-text guard. See
+`operationName` selects the step operation of a contract with more than one operation. Omit it for a
+contract with one operation. If you omit it and the contract has more than one operation, the constructor
+throws `InvalidOperationException`. `subjectMatcher` replaces the default clear-text guard. See
 [Customize PII detection](../how-to/customize-pii-detection.md).
 
-`leases` and `leaseOptions` set the lease that each completed step gives its instance. `leaseOptions`
-defaults to `InstanceLeaseOptions.Default`: `Idle` is 1 day and `WaitMargin` is 1 hour. `time` is the clock
-for the lease. See [Give each instance a lease](../how-to/run-erasure-maintenance.md#give-each-instance-a-lease).
+`clearJournalResult` controls a business result that is not `null`. A native step operation returns a
+business result, and the runtime journals that result in clear text. The default is `false`: the step
+throws `InvalidOperationException` if it returns a business result that is not `null`. Set it to `true`
+only after you make sure that the result contains no PII. The guard then scans the result for known
+subjects. A `WorkflowAction` is not a business result, so this setting has no effect on the portable flow.
+
+`leases` and `leaseOptions` set the lease that each completed step gives its instance. The default of
+`leaseOptions` is `InstanceLeaseOptions.Default`: `Idle` is 1 day and `WaitMargin` is 1 hour. `time` is the
+clock for the lease. A native step can set its own lease with
+[`StepContext.Lease`](#stepcontext). See [Give each instance a lease](../how-to/run-erasure-maintenance.md#give-each-instance-a-lease).
 
 A step operation has one or two parameters. The first parameter is the step DTO. The optional second
-parameter is the event data that a raise can carry. The framework makes the argument array, and it has
-values for these two slots only. Thus, if a step operation has a different number of parameters, the
-constructor of `GovernedStep` rejects it. This check occurs when you build the `GovernedStep`, before the
-first step of a live instance.
+parameter is the event data that a raise can carry. The framework builds an argument array with these two
+slots. The constructor of `GovernedStep` rejects a step operation with a different number of parameters.
+This check occurs when you build the `GovernedStep`, before the first step of a live instance.
 
-`GovernedStep<I>` also has a non-generic facet, `IGovernedStep`. This facet contains these members:
+`IGovernedStep` is the non-generic facet of `GovernedStep<I>`. It holds these members:
 
+- `OperationName` and `AcceptsEventData`
 - the guards for the instance id, the result, and the visible names
 - `SealStep`
 - `SealEventData`
-- `AmbientOf`
+- `AmbientOf`, `UnsealStep`, and `SubjectIds`
 - `EnrollSubjects`
+- `KeyFor` and `DispatchGovernedAsync`
 - `Serializer`
 
-The shipped host builders accept `IGovernedStep`. Thus, a host that drives many entrypoints can keep all
-of them as one type.
+The shipped host builders accept `IGovernedStep`. A host that drives many entrypoints can thus keep all of
+them as one type.
 
 ### Scope of the guard
 
-The default matcher finds a known subject id when the id occurs literally as a substring. It examines
-runtime-visible names and serialized results. The scan on the byte path ignores ASCII case, so it also
-finds an id in a different case. These limits apply to the default matcher:
+The default matcher finds a known subject id that occurs literally as a substring. It examines
+runtime-visible names and serialized results. The scan ignores case. It thus finds an id in a different
+case also. The scan of serialized bytes ignores ASCII case only. These limits apply to the default matcher:
 
-- If a serializer escapes characters as `\uXXXX`, the literal byte match fails.
-- The matcher finds known subjects only. It does not find an unknown PII value or a value derived from PII.
+- If a serializer escapes characters as `\uXXXX`, the literal byte match fails. For a result, a second
+  pass decodes `\uXXXX`, normalizes the text (NFKC), and scans it again.
+- The matcher finds known subjects only. An unknown PII value or a value derived from PII stays undetected.
 
-The default matcher is a safety net for known subjects. If you need stricter detection, give a stricter
-`subjectMatcher`, for example a regex, NER, or a denylist. For each adapter, the
-[runtime matrix](runtime-matrix.md) lists the clear-text values that the guard examines. These values
-include the instance id, the workflow result, and the event names of a portable wait. A timer has a
-duration and no name, so the guard has no timer value to examine. See
-[what is sealed vs guarded](../explanation/crypto-shred-and-erasure.md#what-is-sealed-vs-guarded) for the
-full list.
+For stricter detection, give a stricter `subjectMatcher`, for example a regex, NER, or a denylist. The
+[runtime matrix](runtime-matrix.md) lists the clear-text values that the guard examines on each adapter.
+These values include the instance id, the workflow result, and the event names of a portable wait. A
+portable timer (`Delay` or a `WaitForEvent` timeout) has a duration and no name. The guard thus has no
+timer value to examine. In a native flow, your orchestrator names its own events and timers. The guard
+does not see these names. For the full list, see
+[what is sealed vs guarded](../explanation/crypto-shred-and-erasure.md#what-is-sealed-vs-guarded).
 
 ## `GovernedTermination`
 
@@ -105,7 +115,8 @@ full list.
 4. Prune the subject index.
 5. `OnTerminated`.
 
-If the extraction fails, the lifecycle goes to `OnRetentionHeld` after `OnRetaining`.
+If `OnRetaining` fails three times, the lifecycle goes from `OnRetaining` to `OnRetentionHeld`. The
+framework keeps the key.
 
 ```csharp
 public GovernedTermination(
@@ -117,15 +128,19 @@ public GovernedTermination(
     IErasureTombstone? tombstone = null,
     IInstanceLeaseRegistry? leases = null);
 
-public Task<TerminationOutcome> TerminateAsync(string instanceId, IdempotencyKey idempotencyKey, TerminationTrigger trigger);
+public Task<TerminationOutcome> TerminateAsync(string instanceId, IdempotencyKey key, TerminationTrigger trigger);
+public Task<TerminationOutcome> QuarantineAsync(string instanceId, IdempotencyKey key, int attempts, Exception error);
 ```
 
-Give `contracts` as a SoEx client of `IErasureEvent`. Resolve the client from the host. The client sends
-each erasure event into the host of your component as a request. In the request, an erasure event can
-call the components of your component through their proxies. The [wiring sequence](#the-wiring-sequence)
-shows the client.
+`QuarantineAsync` parks a failed instance. It keeps the key and does not crypto-shred. It records the
+instance as held (`HeldKind.Parked`) and calls `OnRetentionHeld`. A driver calls it when a step fails.
 
-`TerminationTrigger` identifies the cause of the termination: a natural completion or a forced erasure.
+`contracts` is a SoEx client of `IErasureEvent`. Resolve the client from the host. The client sends each
+erasure event into the host of your component as a request. Inside that request, an erasure event can call
+the components of your component through their proxies. The [wiring sequence](#the-wiring-sequence) shows
+the client.
+
+`TerminationTrigger` gives the cause of the termination: `NaturalCompletion` or `ErasureRequest`.
 `TerminationOutcome` has two values:
 
 - `Terminated`: the framework destroyed the key and pruned the index.
@@ -135,7 +150,7 @@ shows the client.
 
 ## `StepContext`
 
-`StepContext` gives the durable identity of the step to `ExecuteAsync`.
+`StepContext` is the durable identity of a step. `ExecuteAsync` receives it.
 
 ```csharp
 public readonly record struct StepContext(string InstanceId, long Sequence, byte[]? AmbientContext = null)
@@ -145,44 +160,48 @@ public readonly record struct StepContext(string InstanceId, long Sequence, byte
 ```
 
 `InstanceId` and `Sequence` come from the context of the runtime. `(InstanceId, Sequence)` is also part of
-the idempotency triple. Thus, a redelivered step applies its effect one time.
+the idempotency triple. A redelivered step thus applies its effect one time.
 
-`Lease` is the idle time that the instance gets after this step completes. If it is `null`, the step gets
-the `Idle` value of the binding. The framework uses it only when you wire a lease registry. It must be
-more than zero.
+`Lease` is the idle time of the instance after this step completes. If `Lease` is `null`, the step gets the
+`Idle` value of the `leaseOptions` of the `GovernedStep` (1 day by default). The framework uses `Lease` only
+when you wire a lease registry. Its value must be more than zero. If it is not, `ExecuteAsync` throws
+`ArgumentOutOfRangeException`.
 
 ## `StepMetadata`
 
-`StepMetadata` contains the step facts that the framework uses. The framework reads them from the envelope
-and does not interpret your payload. The facts are `InstanceId`, `Sequence`, `DtoType`, `SubjectIds`,
-`WorkflowManaged`, and the `IdempotencyKey` triple.
+`StepMetadata` holds the step facts that the framework uses. The framework reads these facts from the
+envelope. Your payload stays opaque to the framework. The facts are `InstanceId`, `Sequence`, `DtoType`,
+`SubjectIds`, `WorkflowManaged`, and the `IdempotencyKey` triple.
 
 ## Hosting types
 
 | Type | Description |
 |---|---|
-| `WorkflowBinding<I>(string name)` | A standard SoEx binding that hosts your step component. Put it in your topology. |
+| `WorkflowBinding<I>(string subSystem)` | A standard SoEx binding that hosts your step component. Put it in your topology. |
 | `WorkflowListeners` | Collects the endpoints when the host starts. `ForAddress(binding.Transport.Address.Uri)` returns the bound `IWorkflowDispatch`. |
 | `WorkflowRegistration.RequireErasureEvent(Type)` | Throws at wiring time if the component does not implement `IErasureEvent`. |
 | `WorkflowEnvelope.AmbientFor(IMessageSerializer, SubjectContext?)` | Makes the ambient bytes that carry a subject. Returns `byte[]?`. |
-| `WorkflowKnownTypes.Framework` | The framework types that you declare to the serializer of the host, together with your step DTOs. See [choose a serializer](../how-to/choose-a-serializer.md). |
+| `WorkflowKnownTypes.Framework` | The framework types to declare to the serializer of the host, together with your step DTOs. See [choose a serializer](../how-to/choose-a-serializer.md). |
 
 ## The wiring sequence
 
-The wiring sequence has five parts. Do them in this order:
+The wiring sequence has six parts. Do them in this order:
 
-1. Host the component. Bind it to `WorkflowBinding<I>` and to `InProcBinding<IErasureEvent>`, and add a
-   client of `IErasureEvent` to the system.
-2. Start the host.
-3. Resolve the endpoint and the `IErasureEvent` client.
-4. Build the `GovernedStep`.
-5. Build the `GovernedTermination` on the client.
+1. Make sure that the component implements `IErasureEvent`, with `WorkflowRegistration.RequireErasureEvent`.
+2. Host the component on `WorkflowBinding<I>` and on `InProcBinding<IErasureEvent>`. Add a client of
+   `IErasureEvent` to the system.
+3. Start the host.
+4. Resolve the endpoint, the serializer, and the `IErasureEvent` client.
+5. Build the `GovernedStep`.
+6. Build the `GovernedTermination` on the client.
 
 ```csharp
 IInstanceKeyStore keys  = new InMemoryInstanceKeyStore();
 ISubjectIndex     index = new InMemorySubjectIndex();
 IIdempotencyStore idem  = new InMemoryIdempotencyStore();
 IInstanceLeaseRegistry leases = new InMemoryInstanceLeaseRegistry();   // optional: share it with the sweep
+
+WorkflowRegistration.RequireErasureEvent(typeof(OnboardManager));     // fail fast, before the host starts
 
 var listeners = new WorkflowListeners();
 var binding   = new WorkflowBinding<IOnboardManager>("onboarding");   // the governed steps arrive here
@@ -220,22 +239,22 @@ IWorkflowDispatch endpoint = listeners.ForAddress(binding.Transport.Address.Uri)
 var serializer = host.Services.GetRequiredService<IMessageSerializer>();
 IErasureEvent erasureEvents = host.Services.GetRequiredService<IErasureEvent>();   // the SoEx client
 
-WorkflowRegistration.RequireErasureEvent(typeof(OnboardManager));
 var step        = new GovernedStep<IOnboardManager>(endpoint, serializer, idem, keys, index,
                                                     leases: leases);           // optional: instance leases
 var termination = new GovernedTermination(erasureEvents, keys, index, leases: leases);
 ```
 
-Resolve the endpoint only after `host.Start()`. The snippet is the full composition, and it includes the
-guard. The private test suite puts this composition into a helper that returns `(step, termination)`.
+Resolve the endpoint only after `host.Start()`. The endpoint registers in `WorkflowListeners` when the
+host starts. The snippet is the full composition. It includes the `RequireErasureEvent` guard. You can put
+this composition into a helper that returns `(step, termination)`.
 
-The snippet sets `Defaults` to the stock `DefaultPipeline`. Its serializer is System.Text.Json. For this
-reason, the snippet gives the known types. To use a different serializer, set `Defaults` to a pipeline
-with that serializer. See [choose a message serializer](../how-to/choose-a-serializer.md).
+The snippet sets `Defaults` to the stock `DefaultPipeline`. The serializer of that pipeline is
+System.Text.Json. The snippet thus gives the known types. For a different serializer, set `Defaults` to a
+pipeline with that serializer. See [choose a message serializer](../how-to/choose-a-serializer.md).
 
 ## Related pages
 
 - [Governance services](governance-services.md): `IInstanceKeyStore`, `ISubjectIndex`,
   `IIdempotencyStore`.
 - [Erasure events](erasure-events.md): `IErasureEvent` and its context types.
-- [`WorkflowAction`](workflow-action.md): the return value of the portable model.
+- [`WorkflowAction`](workflow-action.md): the return value of the portable flow.

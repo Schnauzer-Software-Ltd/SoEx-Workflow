@@ -8,7 +8,7 @@ code that runs outside the place where you wired the flow. Two examples are the 
 provider ("this account was verified") and a payment processor ("this card was updated").
 
 An external caller holds only business identity, for example an org and an email, or a subscriber id.
-It has no instance handle. It has no knowledge of the steps of the flow.
+The caller holds no instance handle. It has no knowledge of the steps of the flow.
 
 You combine three parts into one small operation on your entrypoint:
 
@@ -18,10 +18,10 @@ You combine three parts into one small operation on your entrypoint:
 
 ## 1. Derive the instance id from business identity
 
-The runtime journal keeps instance ids in clear text. Thus an instance id must contain no PII.
-`DeterministicInstanceId` derives an instance id with no PII from business identity. It keeps no state.
-The code that starts the flow and the webhook that continues it months later derive the same id from the
-same identity. They do no lookup.
+The runtime journal keeps instance ids in clear text. Do not put PII in an instance id.
+`DeterministicInstanceId` derives a PII-free instance id from business identity. It is stateless. The
+code that starts the flow and the webhook that continues it months later derive the same id from the same
+identity. Each side computes the id from the identity alone.
 
 1. Call `DeterministicInstanceId.For` with a flow prefix and the business identity.
 
@@ -35,11 +35,11 @@ string instanceId = DeterministicInstanceId.For("onboard", orgId, email);
 > the id must be unguessable, use `DeterministicInstanceId.Keyed(...)`. See
 > [Authorize the gateway seam](authorize-the-gateway-seam.md).
 
-## 2. Seal the first step without holding the endpoint
+## 2. Seal the first step with `WorkflowSealer`
 
-To start a flow, you need a sealed seed. The component that reacts to the trigger usually cannot hold the
-dispatch endpoint. `WorkflowSealer` does the seal operation only. It uses a key store, a serializer, and
-the name of the step operation.
+A start needs a sealed seed. The component that reacts to the trigger usually cannot hold the dispatch
+endpoint. `WorkflowSealer` does the seal operation only. It uses a key store, a serializer, and the name
+of the step operation.
 
 1. Create a `WorkflowSealer` with the key store, the serializer, and the operation name.
 2. Call `Seal` with the instance id, the first step DTO, and the ambient bytes.
@@ -54,8 +54,8 @@ byte[] seed = sealer.Seal(instanceId, new OnboardStep.Lookup(email), ambient);
 `IWorkflowGateway` is the client seam. Each adapter implements it.
 
 1. Select the gateway for your runtime.
-2. Call `StartAsync` with the instance id and the seed to submit a new instance.
-3. Call `RaiseEventAsync` with the instance id and an event name to raise an event on a running instance.
+2. To submit a new instance, call `StartAsync` with the instance id and the seed.
+3. To raise an event on a running instance, call `RaiseEventAsync` with the instance id and an event name.
 
 ```csharp
 await gateway.StartAsync(instanceId, seed);                       // submit a new instance
@@ -71,15 +71,15 @@ These are the gateways for each runtime:
 - `RestateWorkflowGateway`
 - `ZeebeWorkflowGateway`
 
-The interface is the same on each runtime. Start idempotency and the behavior of a raise before a wait
-are different on each runtime. Before you use an edge behavior, read the
+The interface is the same on each runtime. Start idempotency is different on each runtime. The behavior
+of a raise before a wait is also different on each runtime. Before you use an edge behavior, read the
 [per-adapter table in the runtime matrix](../reference/runtime-matrix.md#gateway-semantics).
 
 ## Raise an event with no payload
 
-A portable wait can set the meaning of a bare event in advance. A bare event is an event with no payload.
-The `OnEvent` continuation of an event branch gives this meaning. The framework seals the `OnEvent` step at
-wait time and journals it, the same as `OnTimeout`.
+A bare event is an event with no payload. A portable wait can give a bare event its meaning in advance.
+The `OnEvent` continuation of an event branch holds this meaning. At wait time, the framework seals the
+`OnEvent` step and journals it, as for `OnTimeout`.
 
 1. Give each event branch of `WaitForEvent` an `OnEvent` step.
 
@@ -92,10 +92,10 @@ return new WorkflowAction.WaitForEvent(
 
 2. Call `gateway.RaiseEventAsync(instanceId, "account-verified")` from the caller.
 
-The wait resumes into the journaled `OnEvent` step. The caller sends no payload. The caller needs no
+The wait resumes into the journaled `OnEvent` step. The caller sends the event name only. It needs no
 knowledge of the flow and no key material.
 
-If a wait has no `OnEvent`, a bare raise into it fails. The flow gave no meaning to the bare event.
+If a branch has no `OnEvent`, a bare raise at it fails. The flow gave the bare event no meaning.
 
 If a branch has an `OnEvent`, that step always runs. It runs for a bare raise and for a raise with data.
 The step that the flow chose stays the next step.
@@ -112,41 +112,44 @@ this case only, the caller must know the flow well enough to write that step.
 
 ## Let more than one event resume a wait
 
-A waiting instance can resume on more than one event. Give the wait one branch for each event. Each
-branch names its event and the step that a bare raise of that name starts. All branches race the timer.
+A waiting instance can resume on more than one event. The wait has one branch for each event. Each branch
+names its event and the step that a bare raise of that name starts. All branches race the timer.
 
 1. Add one `EventBranch` for each event name to `WaitForEvent`.
 
 ```csharp
 return new WorkflowAction.WaitForEvent(
     [
-        new EventBranch("verified", new OnboardStep.Provision(orgId, userId)),
-        new EventBranch("resend",   new OnboardStep.SendCode(orgId, userId, attempt + 1)),
+        new EventBranch("invite-accepted", new OnboardStep.Assign(reservationId, email)),
+        new EventBranch("resend",          new OnboardStep.Invite(email, reservationId)),
     ],
     TimeSpan.FromHours(72),
-    OnTimeout: new OnboardStep.Abandon("code expired"));
+    OnTimeout: new OnboardStep.Release(reservationId));
 ```
 
 2. Order the branches by priority.
 3. Raise events from the callers with the same call as before.
 
 The name of the raised event selects the branch. Two callers with different meanings use different event
-names. Thus, if a real verification and a resend arrive together, the flow resumes on the correct branch.
-The framework loses neither raise.
+names. Thus, if an acceptance and a resend arrive together, the flow resumes on the correct branch.
+The portable driver keeps the other raise for a later wait on that event name. Elsa is different: the
+resume removes the bookmarks of the other branches, and the gateway rejects a later raise for them.
 
-If two events can be delivered when the wait starts, the first declared branch wins. This is true on
-each runtime.
+On each runtime that runs the portable flow, if two events can be delivered when the wait starts, the first
+declared branch wins.
 
 > [!CAUTION]
-> Add a `Loop` after a repeatable branch on Restate. On Restate, a durable promise is write-once for
-> each event name in each generation. Thus a branch that callers raise many times fires only once. A
-> resend button is the usual example. The branch fires again only if the flow takes a `Loop` after it
-> handles the branch. See the
+> On Restate, add a `Loop` after a repeatable branch. A Restate durable promise is write-once for each
+> event name in each generation. Thus a branch fires once, even if callers raise it many times. A resend
+> button is the usual example. The branch can fire again only if the flow takes a `Loop` after it handles
+> the branch. See the
 > [multi-branch row of the runtime matrix](../reference/runtime-matrix.md#gateway-semantics).
 
 To make one raise idempotent:
 
-1. Pass a stable `raiseId` to the raise. Through the workflow utility, set `WorkflowEvent.RaiseId`.
+1. Pass a stable `raiseId` to the raise.
+
+   If you raise through the workflow utility, set `WorkflowEvent.RaiseId`.
 
 The behavior is different on each runtime. See the
 [idempotent-raise row of the matrix](../reference/runtime-matrix.md#gateway-semantics).

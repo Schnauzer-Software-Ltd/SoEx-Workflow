@@ -4,9 +4,10 @@
 # How to run the portable flow
 
 In the portable flow, you write one component. Its step operation returns a
-[`WorkflowAction`](../reference/workflow-action.md). SoEx supplies a driver for each runtime, and the
-driver runs the step loop. One `(step, termination)` pair runs with no change on InProc, Durable Task,
-Temporal, Elsa, and Restate. This guide shows how to host the pair on each runtime.
+[`WorkflowAction`](../reference/workflow-action.md). SoEx supplies a driver for each runtime. The
+driver runs the step loop. One `(step, termination)` pair runs unchanged on InProc, Durable Task,
+Temporal, Elsa, and Restate. Camunda 8 (Zeebe) runs native flows only, so it is not in this guide. This
+guide shows how to host the pair on each of these runtimes.
 
 Before you start, do these two tasks:
 
@@ -32,17 +33,19 @@ The driver also seals all other data that it writes to the journal:
 - the state that a continue-as-new carries
 - the recorded result
 
-The runtime keeps only ciphertext, and you write no encryption code. In production, this needs two
-things:
+The runtime keeps only ciphertext. SoEx does all the encryption. In production, this protection needs
+two things:
 
 - a durable, shared key store. See [Make crypto-shred durable](make-crypto-shred-durable.md).
 - a result that contains no PII (personally identifiable information).
 
 ## Host on a runtime
 
-Each runtime uses the same `(step, termination)` pair. Only the runner is different.
+Each runtime uses the same `(step, termination)` pair. The runner is different for each runtime.
 
-### InProc (in-memory, no durability)
+### InProc
+
+InProc keeps all state in memory.
 
 1. Make an `InMemoryWorkflowRuntime` and a `WorkflowDriver` for your component.
 2. Start the driver with `driver.RunAsync(seed)`.
@@ -61,9 +64,9 @@ await runtime.RaiseEventAsync("inst-1", "invite-accepted",
 byte[] result = await completion;
 ```
 
-`runtime.Advance(TimeSpan)` fires durable timers immediately for `WaitForEvent` timeouts and `Delay`.
-InProc keeps state in memory only, and it loses all state when the process restarts. Use InProc for
-tests and demos.
+InProc time does not move on its own. `runtime.Advance(TimeSpan)` moves the in-memory clock forward. It
+fires each `WaitForEvent` timeout and `Delay` timer whose deadline has passed. A process restart clears
+all InProc state. Use InProc for tests and demos.
 
 ### Durable hosts
 
@@ -74,11 +77,11 @@ tests and demos.
 |---|---|
 | **Durable Task** | `DurableTaskWorkflowHost.Build(conn, step, termination)` → schedule `OrchestrationName` with `seed`. Set `conn` to a Durable Task Scheduler. |
 | **Temporal** | `TemporalWorkflowHost.BuildWorker(client, taskQueue, step, termination)` → a `TemporalWorker` on your connected cluster client. Run it with `ExecuteAsync`. A new worker resumes the instances that the server keeps. |
-| **Elsa** | `ElsaWorkflowHost.BuildDurable(step, termination, configureElsa, configureServices?)` → in `configureElsa`, supply your workflow(s) and a persistence provider (for example, EF Core). |
+| **Elsa** | `ElsaWorkflowHost.BuildDurable(step, termination, configureElsa, configureServices?)` → in `configureElsa`, supply your workflow(s) and a persistence provider, for example EF Core. |
 | **Restate** | `RestateWorkflowHost.Build(stepUrl, step, termination, authToken)` → the `/step`+`/terminate` callback host. The Rust `OnboardWorkflow` in the Restate sidecar drives it. See the [Restate adapter README](../../src/SoEx.Workflow.Runtime.Restate/README.md). |
 
-The governed `(step, termination)` pair is the same on all these runtimes. Only the host builder
-changes.
+On all these runtimes, the governed `(step, termination)` pair is the same. The host builder is
+different for each runtime.
 
 #### Elsa
 
@@ -93,9 +96,9 @@ public class OnboardWorkflow : WorkflowBase
 
 2. Do not set properties on the driver.
 
-   Elsa builds a registered definition one time, and that build has no access to the run input. An
-   instance that Elsa loads again on a new host holds no live object references. Thus the driver gets
-   its data from these sources:
+   Elsa builds a registered definition one time. That build cannot read the run input. An instance
+   that Elsa loads again on a new host holds no live object references. Thus the driver gets its data
+   from these sources:
 
    - The governed core comes from DI. `BuildDurable` registers both parts.
    - The saga id comes from the Elsa correlation id.
@@ -106,24 +109,24 @@ public class OnboardWorkflow : WorkflowBase
    The gateway sets the correlation id and the `seed` input. Elsa publishes the completed result to the
    `soex:result` workflow variable.
 
-You can set `Step`/`Termination`/`SagaInstanceId`/`Seed` on the activity when you build the definition
-for each run and hold it yourself. `ElsaTestWorkflowHost` uses this form in memory. This form loses its
-state on a restart, so it is not a durable form.
+If you build the definition for each run and hold it, you can set `Step`, `Termination`,
+`SagaInstanceId`, and `Seed` on the activity. `ElsaTestWorkflowHost` uses this form in memory. A
+restart clears the state of this form. Thus this form is not durable.
 
 ### Test hosts
 
-Temporal and Elsa also supply in-memory test hosts. Use them for fast tests that need no runtime
-service. A test host loses all state on a restart.
+Temporal and Elsa also supply test hosts. They need no external server. Use them for fast tests. A
+restart clears all state of a test host.
 
 | Runtime | Test host |
 |---|---|
-| **Temporal** | `new TemporalTestWorkflowHost(step, termination).RunAsync(id, seed, prearmedEvents)` (time-skipping) |
-| **Elsa** | `new ElsaTestWorkflowHost().Start(id, step, termination, seed, prearmedEvents)` (no persistence) |
+| **Temporal** | `new TemporalTestWorkflowHost(step, termination).RunAsync(id, seed, prearmedEvents)` (the Temporal time-skipping test environment) |
+| **Elsa** | `new ElsaTestWorkflowHost().Start(id, step, termination, seed, prearmedEvents)` (the Elsa in-memory provider, no persistence) |
 
 ## Drive it from outside
 
-A webhook that holds only business identity can start a hosted instance and raise events on it. See
-[Trigger flows from outside](trigger-flows-from-outside.md).
+A webhook can start a hosted instance and raise events on it. The webhook holds only business
+identity. See [Trigger flows from outside](trigger-flows-from-outside.md).
 
 ## Reference
 

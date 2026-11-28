@@ -3,16 +3,15 @@
 
 # How to authorize the gateway seam
 
-The trigger gateway is the one place through which each start and each raise goes. See
+Each start and each raise goes through the trigger gateway. See
 [Trigger flows from outside](trigger-flows-from-outside.md). This guide shows how to enforce
 authorization at the gateway. It also shows how to make instance ids unguessable. For the design, see
 [The triggering seam](../explanation/the-triggering-seam.md).
 
 ## Enforce authorization at the gateway
 
-You own the authorization rules. The gateway calls your rules for each operation. Before a gateway starts
-a flow or raises an event, it calls the `IGatewayAuthorizer` that you supply. If the authorizer throws, the
-gateway rejects the operation.
+You write the authorization rules in an `IGatewayAuthorizer`. Before the gateway starts a flow or raises
+an event, it calls your authorizer. If the authorizer throws, the gateway rejects the operation.
 
 1. Write a class that implements `IGatewayAuthorizer`.
 2. In `AuthorizeStartAsync` and `AuthorizeRaiseEventAsync`, throw if the caller has no authorization.
@@ -28,24 +27,24 @@ sealed class TokenAuthorizer(Func<string> currentToken) : IGatewayAuthorizer
 }
 
 // pass it to any gateway ctor; omit it (the default) to allow everything, as before
-var gateway = new InProcWorkflowGateway<IOnboard>(step, termination, new TokenAuthorizer(AmbientToken));
+var gateway = new InProcWorkflowGateway<IOnboardManager>(step, termination, new TokenAuthorizer(AmbientToken));
 ```
 
-Authorization then occurs in one place on each adapter. The throw rejects the operation before the
-gateway calls the runtime. If you supply no authorizer, the gateway allows all operations.
+Each adapter then authorizes in one place. A throw rejects the operation before the gateway calls the
+runtime. If you supply no authorizer, the gateway allows all operations.
 
 > [!CAUTION]
-> Keep access control at your ingress too. The authorizer runs in the process of the gateway. Your
-> network edge needs its own access control. Use the authorizer as one layer of defense in depth.
+> Keep access control at your ingress. The authorizer runs in the gateway process. Your network edge
+> needs a separate access control. The authorizer is one layer of defense in depth.
 
 ## Make instance ids unguessable
 
-`DeterministicInstanceId.For` is an unsalted hash of the identity, truncated to 128 bits. The id is not
-secret, and it is confirmable. A caller with a candidate org and email can derive the id again. This is
-the design: the start side and the continue side get the same id with no shared store. Thus a person can
-confirm a guess.
+`DeterministicInstanceId.For` returns an unsalted hash of the identity, truncated to 128 bits. The start
+side and the continue side derive the same id from the identity alone. Any caller
+with a candidate org and email can also derive the id again. Thus a person can confirm a guess. The
+unkeyed id is confirmable and is not a secret.
 
-If a person who knows the identity must not be able to guess the id, derive the id with a shared secret
+To make the id unguessable for a person who knows the identity, derive the id with a shared secret
 (HMAC-SHA256).
 
 1. Give the shared HMAC key to each caller.
@@ -57,17 +56,17 @@ string id = DeterministicInstanceId.Keyed(secret, "onboard", orgId, email);
 // deterministic for callers holding the secret; not derivable or confirmable without it
 ```
 
-The keyed id is deterministic for the start side and the continue side that hold the secret. You must
-give the secret to each caller. If you cannot do that, use the unkeyed `For`.
+Each start side and continue side that holds the secret derives the same keyed id. Each caller must hold
+the secret. If you cannot give the secret to each caller, use the unkeyed `For`.
 
 ## What the framework protects with cryptography
 
 The framework seals the data of each raise with the per-instance key. The seal binds the instance id as
 associated data (AAD). If a payload is forged or comes from a different instance, decryption fails. This
-protection is cryptography, separate from access control.
+protection is cryptography. It is separate from access control.
 
-A bare event has no payload, so it carries no such proof. Thus keep authorization in front of bare
-events.
+A bare event is an event with no payload. Thus it carries no cryptographic proof. Keep authorization in
+front of bare events.
 
 ## Reference
 

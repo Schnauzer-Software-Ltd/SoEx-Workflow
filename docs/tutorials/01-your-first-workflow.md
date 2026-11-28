@@ -4,7 +4,7 @@
 # Tutorial 1: Build your first workflow
 
 In this tutorial, you build a small onboarding workflow and run it from start to end. The workflow runs
-in-process. It needs no Docker, no Temporal, and no database. The finished workflow does these
+on the InProc runtime. It uses no Docker, no Temporal, and no database. The finished workflow does these
 operations in sequence:
 
 1. It runs a step.
@@ -14,17 +14,19 @@ operations in sequence:
 
 SoEx governs each step. Crypto-shred can erase the full instance.
 
-Follow the steps, run the program, and see the result. You can learn the reasons later, from the
-[how-to guides](../README.md#how-to-guides) and the [explanations](../README.md#explanation).
+Do the steps, then run the program and look at the result. The
+[how-to guides](../README.md#how-to-guides) and the [explanations](../README.md#explanation) give the
+reasons for each step.
 
-The tutorial takes approximately 15 minutes. You need the .NET 11 SDK and a terminal. The repo projects target .NET 10 and .NET 11, and only the .NET 11 SDK builds both.
+The tutorial takes approximately 15 minutes. You need the .NET 11 SDK and a terminal. The projects in
+this repo target .NET 10 and .NET 11. Only the .NET 11 SDK builds both targets.
 
 ## Set up the project
 
-The `SoEx.Workflow*` packages are not on nuget.org at this time (see
-[Packages](../reference/packages.md)). Thus you reference the built projects. You can clone this repo
-and add project references, or you can build the assemblies and reference them. `SoEx.Hosting`,
-`SoEx.Context`, and `SoEx.Transport.InProc` are the base-SoEx packages that your composition root needs.
+Your project references the built `SoEx.Workflow*` projects. These packages are not on nuget.org at
+this time. See [Packages](../reference/packages.md). Add project references from a clone of this repo,
+or build the assemblies and reference them. Your composition root also needs three base-SoEx packages:
+`SoEx.Hosting`, `SoEx.Context`, and `SoEx.Transport.InProc`.
 
 1. Make a console app.
 2. Add references to the `SoEx.Workflow*` projects from a clone of this repo.
@@ -42,7 +44,7 @@ dotnet add package SoEx.Context --prerelease
 dotnet add package SoEx.Transport.InProc --prerelease
 ```
 
-The base-SoEx packages are pre-release packages, so `--prerelease` is mandatory. Without it,
+The base-SoEx packages are pre-release packages. Thus `--prerelease` is mandatory. Without it,
 `dotnet add package` reports "no stable versions available". This repo builds with version
 `1.0.0-rc.1`. If `--prerelease` selects a different version, pin the correct version with
 `--version 1.0.0-rc.1`.
@@ -55,8 +57,8 @@ A C# file with top-level statements must have this order:
 2. the executable statements
 3. the type declarations
 
-This tutorial shows the types first, because they are easier to read in that order. When you assemble
-the file, do these steps:
+This tutorial shows the types first. They are easier to read in that order. To assemble the file, do
+these steps:
 
 1. Put all the `using` lines at the top.
 2. Put the statements from Steps 3–5 next.
@@ -65,8 +67,8 @@ the file, do these steps:
 
 ## Step 1: Model the steps
 
-A workflow is a sequence of steps. Each step is a small DTO that holds only the data for that step. The
-driver sets the order of the steps, so the DTO has no field for the next step.
+A workflow is a sequence of steps. A step DTO is a small record. It holds the data for one step. The
+driver sets the order of the steps.
 
 1. Write the steps as a sealed hierarchy of records.
 
@@ -108,7 +110,7 @@ public sealed class OnboardManager : IOnboardManager, IErasureEvent
         _ => throw new ArgumentOutOfRangeException(nameof(step)),
     });
 
-    // The erasure events are required (see Tutorial 2). No-ops are fine for now.
+    // The erasure events (see Tutorial 2). No-ops are fine for now.
     public Task OnRetaining(RetainingContext c) => Task.CompletedTask;
     public Task OnTerminated(TerminatedContext c) => Task.CompletedTask;
     public Task OnRetentionHeld(RetentionHeldContext c) => Task.CompletedTask;
@@ -124,10 +126,12 @@ This code is the full flow:
 
 ## Step 3: Wire the governed core
 
-SoEx hosts your component behind a usual SoEx binding. It gives you two handles: a governed step
-(`step`) and a governed termination (`termination`).
+SoEx hosts your component behind a usual SoEx binding. The wiring gives you two handles:
 
-1. Copy this block with no changes.
+- a governed step (`step`)
+- a governed termination (`termination`)
+
+1. Copy this block unchanged.
 
    The [governed core reference](../reference/governed-core.md) explains each line.
 
@@ -140,7 +144,6 @@ using SoEx.Hosting;
 using SoEx.Hosting.Default;                                 // DefaultPipeline
 using SoEx.Transport.InProc;                                // InProcBinding / InProcExtensions
 using SoEx.Transport.Workflow;                              // WorkflowBinding / WorkflowListeners
-using SoEx.Workflow;
 using SoEx.Workflow.Runtime.InMemory;
 
 IInstanceKeyStore keys  = new InMemoryInstanceKeyStore();   // mints + destroys the per-instance key
@@ -194,8 +197,9 @@ IErasureEvent erasureEvents = host.Services.GetRequiredService<IErasureEvent>();
 var termination = new GovernedTermination(erasureEvents, keys, index);
 ```
 
-The termination calls the erasure events through a SoEx client. Each call goes into the component's host
-as a request, so an erasure event can call the components of your component. Tutorial 2 uses this.
+The termination calls the erasure events through a SoEx client. Each call goes into the host of the
+component as a request. Thus an erasure event can call the components of your component. Tutorial 2
+uses this.
 
 ## Step 4: Seal the first step and run it
 
@@ -206,7 +210,7 @@ per-instance key and encrypts the payload with that key.
 
    SoEx uses the subject to index the person and to erase the person later.
 2. Seal the first step into a seed.
-3. Run the driver on the in-process runtime.
+3. Run the driver on the InProc runtime.
 
 ```csharp
 using System.Text;
@@ -228,9 +232,9 @@ Console.WriteLine("Workflow started; waiting for invite-accepted…");
 
 ## Step 5: Raise the event and finish
 
-The flow now waits on its `invite-accepted` branch. This branch has no `OnEvent`. Thus the raiser
-supplies the next step: the payload that you raise becomes the step. If a branch has an `OnEvent`, the
-flow selects the next step. The data that the raise carries then arrives as
+The flow now waits on its `invite-accepted` event branch. This branch sets no `OnEvent`. For this
+branch, the raiser supplies the next step. The payload that you raise becomes the step. If a branch
+sets an `OnEvent`, the flow selects the next step. The data of the raise then arrives as
 [event data](../reference/workflow-action.md#receiving-data-with-an-event).
 
 1. Raise the `invite-accepted` event with the `Assign` step as its payload.
@@ -263,18 +267,23 @@ The per-instance key was destroyed at the termination — the journal is now unr
 
 ## What you built
 
-You wrote one component, and SoEx ran it as a workflow on InProc. The same component runs with no
-change on the durable runtimes. The workflow ran a step, waited for an external event, ran one more
-step, and completed. During the run, these things occurred:
+You wrote one component. SoEx ran it as a workflow on InProc. The same component runs unchanged on the
+durable runtimes of the portable flow: Durable Task, Temporal, Elsa, and Restate. Camunda 8 (Zeebe) runs
+native flows only. The workflow ran a step, waited for an external event, ran one more step, and
+completed. During the run, these things occurred:
 
 - Each step ran with a per-instance encryption key.
 - SoEx indexed the subject (`invitee@example.com`).
 - At the end, SoEx destroyed the key. All data that the instance kept is now unrecoverable.
 
-You wrote no encryption code. In the portable flow, SoEx seals all the data that it writes to the
-journal. The result that you returned (`"assigned"`) contains no PII (personally identifiable
-information). SoEx writes results to the journal in clear text, so a result must not contain a subject.
-Write the data that you must keep to your own store. Tutorial 2 shows how.
+In the portable flow, SoEx seals all the data that it writes to the journal. SoEx did all the
+encryption for this workflow. The result that you returned (`"assigned"`) contains no PII. PII is
+personally identifiable information.
+
+> [!WARNING]
+> Keep subjects out of the workflow result. SoEx writes results to the journal in clear text.
+
+Write the data that you must keep to your store. Tutorial 2 shows how.
 
 ## Next
 

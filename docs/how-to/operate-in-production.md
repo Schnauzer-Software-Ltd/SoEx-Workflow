@@ -3,8 +3,8 @@
 
 # Operate in production
 
-This guide tells you what to monitor, what to alert on, and how to recover when SoEx-Workflow has real
-traffic. Use it after you go live. Use it with two other guides:
+This guide gives the metrics to monitor, the alerts to set, and the recovery procedures for SoEx-Workflow
+under real traffic. Use it after you go live. Use it with two other guides:
 
 - [Secure a PII deployment](secure-a-pii-deployment.md): the checklist before production.
 - [Run erasure maintenance](run-erasure-maintenance.md): the maintenance runner.
@@ -20,32 +20,34 @@ builder.Services.AddOpenTelemetry().WithMetrics(m => m.AddMeter(WorkflowMetrics.
 ```
 
 2. Create one `WorkflowMetrics` at the composition root.
-3. Pass it to each governed component that emits metrics. The governed step, the termination, and the
-   erasure coordinator each take an optional `WorkflowMetrics`.
-4. Call `TrackBacklog(pendingStore)` one time. The backlog gauges then read your live pending-erasure
-   store.
+3. Pass it to each governed component that emits metrics.
+
+   The governed step, the termination, and the erasure coordinator each take an optional
+   `WorkflowMetrics`.
+4. Call `TrackBacklog(pendingStore)` one time.
+
+   The backlog gauges then read your live pending-erasure store.
 
 The names of the instruments are a stable contract. You can build dashboards on them.
 
 | Instrument | Kind | Meaning |
 |---|---|---|
 | `soex.workflow.steps.executed` | counter | Governed steps that dispatched successfully. It counts each attempt. |
-| `soex.workflow.steps.failed` | counter | Governed step dispatches that threw. It counts each attempt, so it includes retries. |
-| `soex.workflow.shreds` | counter, tag `outcome=complete\|held` | Terminations that crypto-shredded (`complete`), and terminations that went to held state with the key kept (`held`). |
+| `soex.workflow.steps.failed` | counter | Governed step dispatches that threw. It counts each attempt. The count includes retries. |
+| `soex.workflow.shreds` | counter, tag `outcome=complete\|held` | Terminations that crypto-shredded (`complete`). Terminations that went to held state, and parked step failures (`held`). A held instance keeps its key. |
 | `soex.workflow.sweep.instances` | counter, tag `state=complete\|held\|unresolved` | Instances that a pass of the abandoned-instance sweep handled. |
-| `soex.workflow.erasure.deadline_escalations` | counter | Erasure requests with an escalated statutory deadline. |
+| `soex.workflow.erasure.deadline_escalations` | counter | Erasure requests with an escalated statutory deadline. No framework component increments this counter yet. To see escalations, use the `onEscalate` callback of `ErasureCoordinator.ReviewDeadlinesAsync`. |
 | `soex.workflow.erasure.backlog.count` | gauge | Open erasure requests that wait for a drain. |
 | `soex.workflow.erasure.backlog.oldest_age.seconds` | gauge | The age of the oldest erasure request that the drain has not processed. |
 
 ## What to alert on
 
-- **Backlog age.** This is the most important alert. It fires before a deadline is breached. If
+- **Backlog age.** This is the most important alert. It fires before you breach a deadline. If
   `erasure.backlog.oldest_age.seconds` increases past a fraction of your statutory deadline, the
   maintenance runner is too slow or has stopped.
 - **Held count.** If `shreds{outcome=held}` or `sweep.instances{state=held}` increases, instances go to
-  held state and do not complete their erasure. Each held instance keeps its key. Each one needs an
-  operator: a retention hold needs an audited re-drive, and a parked instance needs an intentional
-  termination.
+  held state with their erasure incomplete. Each held instance keeps its key. Each one needs an operator.
+  A retention hold needs an audited re-drive. A parked instance needs an intentional termination.
 - **Unresolved sweeps.** `sweep.instances{state=unresolved}` counts aged instances that your resolver
   could not map to a target. Their keys stay until you resolve them. Investigate each one.
 - **Step failure rate.** A sustained `steps.failed` rate shows a poison step that retries, or a
@@ -56,95 +58,110 @@ The names of the instruments are a stable contract. You can build dashboards on 
 The erasure sweep and the maintenance loop continue to run after a transient failure. They report a
 failure only through a hook that you wire. Each loop takes two callbacks:
 
-- `onError` receives the exception and the current `LoopPassHealth`: the number of consecutive failures
-  and the timestamp of the last success. On the maintenance loop, it also receives the name of the pass.
+- `onError` receives the exception and the current `LoopPassHealth`. `LoopPassHealth` holds the number of
+  consecutive failures and the timestamp of the last success. On the maintenance loop, `onError` also
+  receives the name of the pass.
 - `onPass` runs after each pass that succeeds. On `ErasureSweepLoop`, it receives the `SweepReport`. On
   the maintenance loop, it receives the name of the pass and the `LoopPassHealth`.
 
 1. Wire `onError` to your logging and alerting.
-2. Alert on `LoopPassHealth.ConsecutiveFailures` or on a stale `LastSuccess`.
+2. Alert on `LoopPassHealth.ConsecutiveFailures` or on a stale `LastSuccessUtc`.
 3. Run the maintenance runner on one instance only.
 4. Monitor that instance from outside.
 
-These alerts find a backstop that stopped without a report, for example when its credentials expired.
+These alerts find a backstop that stopped with no report, for example after its credentials expired.
 
 ## Recover a held instance
 
-A held instance keeps its key. The held registry records it, and `HeldInstance.Kind` tells you which
-kind of hold it is.
+A held instance keeps its key. The held registry records it. `HeldInstance.Kind` gives the kind of hold.
 
 1. Enumerate the held registry.
-2. Investigate the recorded failure reason. The reason contains no subject.
-3. For a `HeldKind.RetentionHold`, re-drive the instance through the termination coordinator with
-   `ReDriveAsync`. `ReDriveAsync` runs the retention extraction again. If the extraction succeeds, it
-   completes the shred. The held re-drive pass does this step for you on its schedule.
-4. For a `HeldKind.Parked`, the framework cannot resume the instance. When you have the data that you
-   need from it, terminate it intentionally, for example with an erasure request. The termination runs
-   the retention extraction and then shreds the instance. The held re-drive pass skips parked
-   instances. The abandoned-instance sweep terminates a parked instance when its lease ends, or, with no
-   lease, when it is older than `olderThan`. A failed step does not renew the lease, so the park keeps the
-   lease of the last step that completed.
+2. Investigate the recorded failure reason.
+
+   The reason contains no subject.
+3. For a `HeldKind.RetentionHold`, re-drive the instance with `ReDriveAsync` on the termination
+   coordinator.
+
+   `ReDriveAsync` runs the retention extraction again. If the extraction succeeds, it completes the
+   shred. The held re-drive pass does this step on its schedule.
+4. For a `HeldKind.Parked`, terminate the instance intentionally when you have the data that you need.
+
+   The framework cannot resume a parked instance. An erasure request is one way to terminate it. The
+   termination runs the retention extraction and then shreds the instance.
+
+The held re-drive pass skips parked instances. The abandoned-instance sweep terminates a parked instance
+when its lease ends. If the parked instance has no lease, the sweep terminates it when it is older than
+`olderThan`. A failed step does not renew the lease. The park therefore keeps the lease of the last step
+that completed.
 
 The same procedure repairs a crash between `Destroy` and the prune of the index. The termination runs
-again, finds that the key is already gone, and prunes the dangling edge again.
+again. It finds that the key is already gone, and prunes the dangling edge again.
 
 ### Upgrade to a version that records the kind of hold
 
-A version before `HeldInstance.Kind` records every held instance without a kind, and each of these
-entries reads as a `HeldKind.RetentionHold`. A parked instance from such a version is not marked as a
-park. The held re-drive pass re-drives it, and the re-drive shreds it. The fix covers only the parks
-that the new version records.
+A version before `HeldInstance.Kind` records each held instance with no kind. Each of these entries
+reads as a `HeldKind.RetentionHold`. A parked instance from such a version therefore has no park mark.
+The held re-drive pass re-drives it. The re-drive shreds it. The new version marks only the parks that it
+records.
 
-This also applies to a rolling upgrade. While a node of the old version runs, each park that it records
-has no kind.
+During a rolling upgrade, each node of the old version continues to record parks with no kind.
 
 Do these steps:
 
-1. Before the upgrade, set `WorkflowMaintenanceOptions.ReDriveHeld` to `false` on all nodes. If your own
-   scheduler calls `ReDriveHeldAsync`, stop those calls. Keep the re-drive off until step 5.
-2. If you use the EF Core held registry, add the `Kind` column before you start a node of the new
-   version. See [packages](../reference/packages.md).
-3. Upgrade all nodes.
-4. Enumerate the held registry. For each entry that was recorded before the last node of the old
-   version stopped, get the status of that instance from its runtime. A parked instance has failed in
-   its runtime: the step failure is rethrown after the park. A retention hold has not failed. Its
-   termination came from a completion or an erasure request. For each parked instance, decide what to
-   do now. When you have the data that you need from it, terminate it intentionally. If it must stay,
-   keep step 5 for later.
-5. Set `ReDriveHeld` to `true` again, or start your scheduler's calls again. From this point, the re-drive shreds each remaining entry that has
-   no kind.
+1. Before the upgrade, set `WorkflowMaintenanceOptions.ReDriveHeld` to `false` on all nodes.
 
-The abandoned-instance sweep does not use the kind. It terminates each expired instance (its lease ended,
-or, with no lease, it is older than `SweepOlderThan`), and this includes parked instances. If you must keep a parked instance during the
-upgrade, make sure that the sweep does not reach it.
+   Keep the re-drive off until step 8.
+2. If your scheduler calls `ReDriveHeldAsync`, stop those calls.
+3. If you use the EF Core held registry, add the `Kind` column before you start a node of the new
+   version.
 
-Restate and Zeebe do not write a failed step to the held registry, so this procedure does not apply to
+   See [packages](../reference/packages.md).
+4. Upgrade all nodes.
+5. Enumerate the held registry.
+6. Get the status of each entry from its runtime. Do this for each entry recorded before the last old
+   node stopped.
+
+   Only the portable flow parks an instance. Each entry of a native flow is a retention hold, also when
+   its run failed. For a portable entry, a parked instance has failed in its runtime. The runtime rethrows the step failure after the park. A
+   retention hold has not failed. Its termination came from a completion or an erasure request.
+7. Decide what to do now with each parked instance.
+
+   When you have the data that you need from it, terminate it intentionally. If it must stay, keep step
+   8 for later.
+8. Set `ReDriveHeld` to `true` again, or start the calls of your scheduler again.
+
+   From this point, the re-drive shreds each remaining entry that has no kind.
+
+The abandoned-instance sweep does not use the kind. It terminates each expired instance, and this
+includes parked instances. An instance expires when its lease ends. An instance with no lease expires
+when it is older than `SweepOlderThan`. If you must keep a parked instance during the upgrade, make sure
+that the sweep does not reach it.
+
+Restate and Zeebe do not write a failed step to the held registry. This procedure does not apply to
 them. See the failure rows in the [runtime matrix](../reference/runtime-matrix.md).
 
 ## Validate configuration at start
 
 1. Remove all dev defaults before you ship.
 2. Supply each endpoint and each secret explicitly.
-3. Fail fast when a value is missing. Do not fall back to a built-in default.
+3. Fail fast when a value is missing. Do not use a built-in default in its place.
 4. Give the OpenBao token rights on the Transit mount only.
 5. Keep the RavenDB master KEK in a KMS or an HSM. Do not keep it in the app configuration.
 
 The example host requires an explicit OpenBao token (`PIIMAKER_OPENBAO_TOKEN`). If the token is missing,
-the host fails at start. It does not use `root` as a default.
+the host fails at start. It never uses `root` as a default.
 
 ## Known operational limits
 
 The project discloses these limits and keeps them open. Include them in your runbook.
 
-- **No published packages, no release versions, no CI.** The packages are not published on nuget.org.
-  The repository has no git tags, and the projects set no release version. The repository has no CI
-  pipeline. Consume the code by project reference at a pinned commit. Run the attestation again locally. See
-  [packages](../reference/packages.md).
-- **Unbounded Restate step retry.** On the Restate sidecar, a step that fails retries with infinite
-  backoff. It does not go to held state yet. Wire external alerting for stuck instances on Restate. See
-  the failure row in the
-  [runtime matrix](../reference/runtime-matrix.md#step-failure-retry-and-poison).
-- **OpenBao shred finality.** Snapshot retention limits the finality of a shred on OpenBao. There is no
-  client-held KEK to rotate. Thus a restore of a storage snapshot from before a destroy reverses a shred.
-  Keep snapshot retention shorter than your erasure deadline. Protect the custody of the unseal keys. See
-  [Make crypto-shred durable](make-crypto-shred-durable.md).
+- **Unpublished code.** The packages are not on nuget.org. The repository has no git tags and no CI
+  pipeline. The projects set no release version. Consume the code by project reference at a pinned
+  commit. Run the attestation again locally. See [packages](../reference/packages.md).
+- **Unbounded Restate step retry.** On Restate, the Restate server retries a failed step under its own
+  retry policy. The sidecar sets no bound. A failed step does not go to held state. Wire external alerting for stuck instances on Restate. See the
+  failure row in the [runtime matrix](../reference/runtime-matrix.md#step-failure-retry-and-poison).
+- **OpenBao shred finality.** Snapshot retention limits the finality of a shred on OpenBao. A storage
+  snapshot from before a destroy still contains the Transit key. If you restore that snapshot, the key
+  comes back and the shred is reversed. The client holds no KEK to rotate. Keep snapshot retention shorter than your erasure deadline. Protect the custody of the unseal
+  keys. See [Make crypto-shred durable](make-crypto-shred-durable.md).

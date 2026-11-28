@@ -13,14 +13,19 @@ instance is in flight. You send a request to forget the person. Then SoEx does t
 
 Continue in the `FirstWorkflow` project from Tutorial 1. The tutorial takes approximately 15 minutes.
 
-## Step 1: Retain what you must, before the shred
+## Step 1: Retain data before the shred
 
 Erasure destroys the per-instance key. All data that is sealed with that key then becomes
 unrecoverable. The law can require you to keep some data, for example a lawful-basis record or an audit
-marker. The `OnRetaining` hook fires before the shred, while the data is readable. In that hook, write
-the data that you must retain to your own store. A component writes it.
+marker. The `OnRetaining` hook fires before the shred. At that time, the data is readable. In this
+hook, a component writes the data that you must retain to your store.
 
-1. Add the `SoEx.Proxy` package. `OnboardManager` uses it to call the access component.
+> [!WARNING]
+> Write no PII to the retained record. The retained record stays in your store after the shred.
+
+1. Add the `SoEx.Proxy` package.
+
+   `OnboardManager` uses this package to call the access component.
 
 ```sh
 dotnet add package SoEx.Proxy --prerelease
@@ -70,8 +75,9 @@ public sealed class OnboardManager : IOnboardManager, IErasureEvent
 }
 ```
 
-4. Host the access component next to `OnboardManager`. In the wiring from Tutorial 1, Step 3, add this
-   code before `var topology`:
+4. Host the access component next to `OnboardManager`.
+
+   In the wiring from Tutorial 1, Step 3, add this code before `var topology`:
 
 ```csharp
 var retained = new RetainedRecords();
@@ -90,20 +96,20 @@ var access = new InProcBinding<IRetainedRecordAccess>("onboarding");
    - Replace `InProcExtensions.InProcClientWithSpan(builder.Services, services);` with
      `InProcExtensions.InProcClientWithSpan(builder.Services, services, accessServices);`.
 
-The termination calls `OnRetaining` through the SoEx client from Tutorial 1. The call goes into the host of
-`OnboardManager` as a request, so `OnRetaining` can call the access component through its proxy.
+The termination calls `OnRetaining` through the SoEx client from Tutorial 1. The call goes into the
+host of `OnboardManager` as a request. Thus `OnRetaining` can call the access component through its
+proxy.
 
-## Step 2: Stand up an in-flight instance
+## Step 2: Make an in-flight instance
 
-An instance in flight has a per-instance key, and its subject is in the subject index. In this step, you
-make that state directly, so the example needs no other parts. You also seal a payload. At the end, the
-tutorial uses this payload to show that it is no longer readable.
+An in-flight instance has a per-instance key. Its subject is in the subject index. In this step, you
+make that state directly. Thus the example needs no other parts. You also seal a payload. At the end,
+the tutorial uses this payload to show that the erasure made it unreadable.
 
 This tutorial uses one subject: the person who starts the flow. An instance can hold more than one
-subject. When a step learns about a person, the step declares that person. The erasure in this tutorial
-then applies to that person also. This feature is
-[`WorkflowAction.Subjects`](../reference/workflow-action.md#enrolling-a-subject-the-step-learned). This
-tutorial does not use it.
+subject. When a step learns about a person, the step declares that person with
+[`WorkflowAction.Subjects`](../reference/workflow-action.md#enrolling-a-subject-the-step-learned).
+Erasure then applies to that person also. This tutorial does not use this feature.
 
 1. Keep the governed-core wiring from Tutorial 1, Step 3.
 
@@ -211,20 +217,20 @@ Retained outward: onboard-1/terminal/0: onboarding record (lawful basis: contrac
 The request named a subject. The coordinator found the subject in the index and found `onboard-1`. Then
 it force-terminated the instance in this sequence:
 
-1. `OnRetaining` fired. It called the access component, which wrote the lawful-basis record to your own
-   store.
+1. `OnRetaining` fired. It called the access component. The access component wrote the lawful-basis
+   record to your store.
 2. SoEx destroyed the per-instance key.
 3. SoEx removed the subject from the index.
 
-The key was the only way to read the sealed payload. Now nobody can decrypt the payload. This is
-crypto-shred: you destroy the one key that makes the data readable. All sealed copies of the data then become
-unrecoverable.
+Only the key could decrypt the sealed payload. Now nobody can decrypt the payload. This operation is
+crypto-shred. You destroy the one key that makes the data readable. All sealed copies of the data then
+become unrecoverable.
 
 The work has two parts:
 
-- You decide what data to retain. In `OnRetaining`, you write it to your own store, with no PII.
-- SoEx destroys the key, removes the subject from the index, and reports. It does this the same way on
-  each runtime.
+- You decide which data to retain. In `OnRetaining`, you write it to your store, with no PII.
+- SoEx destroys the key, removes the subject from the index, and reports. SoEx does this the same way
+  on each runtime.
 
 ## Next
 
@@ -233,4 +239,5 @@ The work has two parts:
 - [Run erasure maintenance](../how-to/run-erasure-maintenance.md). The maintenance tasks that close
   instances that have no erasure request.
 - [Make crypto-shred durable](../how-to/make-crypto-shred-durable.md). Replace the in-memory key store
-  with one that keeps its data after a restart. Then the shred is effective in production.
+  with a durable key store. A durable key store keeps its data after a restart. The shred is then
+  effective in production.

@@ -21,8 +21,8 @@ This guide gives the code shape for each runtime. You can copy it into your proj
 
 ## Journal only the sealed seed
 
-In a native flow, your flow sets what each step persists. Crypto-shred protects only sealed data. Thus
-the flow must persist only ciphertext. Use this procedure:
+In a native flow, your flow sets what each step persists. Crypto-shred protects sealed data only. Thus
+the flow must persist ciphertext only. PII is personally identifiable information.
 
 1. Seal the subject one time into an opaque seed with `step.SealStep(...)`.
 
@@ -30,15 +30,15 @@ the flow must persist only ciphertext. Use this procedure:
 
 2. Submit the seed as the workflow input.
 3. Pass the seed through each step, with a PII-free kind name for each step.
-
-   PII is personally identifiable information.
-
 4. Recover the subject in clear text only inside a step, with `step.UnsealStep<T>(...)` or
    `step.AmbientOf(...)`.
 
-   The step runs off the replay path. The framework does the unseal.
+   The step runs off the replay path. The framework unseals the subject.
 
 5. Do not pass a plaintext DTO or ambient bytes as an activity argument.
+6. If a step operation returns a business result that is not `null`, construct the `GovernedStep` with
+   `clearJournalResult: true`. Otherwise the step throws. The guard then scans the result, so the result
+   must be PII-free. See [the governed core](../reference/governed-core.md#governedstepi).
 
 Each runtime snippet in this guide uses these shared parts:
 
@@ -51,23 +51,24 @@ public static class Native
 {
     // Seal the subject once (mints the key). The only subject-bearing thing the flow or backend sees.
     public static byte[] SealSeed(GovernedStep<IOnboardManager> step, string instanceId, string email)
-        => step.SealStep(instanceId, new OnbStep.Lookup(email),
+        => step.SealStep(instanceId, new OnboardStep.Lookup(email),
                          WorkflowEnvelope.AmbientFor(step.Serializer, SubjectContext.Managed(email)));
 
     // Called inside a step (off the replay path): recover the subject through the framework, build the
     // kind's DTO, run the governed step. Returns a PII-free outcome.
     public static Task<StepOutcome> RunSealed(
-        GovernedStep<IOnboardManager> step, string id, long seq, string kind, byte[] seed)
+        GovernedStep<IOnboardManager> step, string id, long seq, string kind, byte[] seed,
+        byte[]? eventData = null)   // sealed raise-time event data, if the step takes it
     {
-        string email = step.UnsealStep<OnbStep.Lookup>(id, seed).Email;          // in memory only
-        OnbStep dto = kind switch
+        string email = step.UnsealStep<OnboardStep.Lookup>(id, seed).Email;          // in memory only
+        OnboardStep dto = kind switch
         {
-            "lookup" => new OnbStep.Lookup(email),
-            "invite" => new OnbStep.Invite(email, "res-1"),
-            "assign" => new OnbStep.Assign("res-1", "user"),
+            "lookup" => new OnboardStep.Lookup(email),
+            "invite" => new OnboardStep.Invite(email, "res-1"),
+            "assign" => new OnboardStep.Assign("res-1", "user"),
             _        => throw new ArgumentException($"unknown kind '{kind}'"),
         };
-        return step.ExecuteAsync<StepOutcome>(new StepContext(id, seq, step.AmbientOf(id, seed)), dto);
+        return step.ExecuteAsync<StepOutcome>(new StepContext(id, seq, step.AmbientOf(id, seed)), dto, eventData);
     }
 }
 
@@ -76,15 +77,21 @@ string instanceId = "onb-" + Guid.NewGuid().ToString("N");
 byte[] seed = Native.SealSeed(step, instanceId, "invitee@example.com");
 ```
 
+Keep the result, the event names, and the timer names free of PII. Your flow design sets these values.
+Send PII that you must keep out through `OnRetaining`. In the examples, `IRetainedStore` is a durable
+store that you own.
+
 ### Declare a lease before a long wait
 
 If you wire a [lease registry](run-erasure-maintenance.md#give-each-instance-a-lease), each completed step
-renews the lease of its instance. A portable flow gets the lease from its wait. The framework cannot see
-the waits of a native flow. Thus a native step gets the `Idle` lease of the binding, unless it sets
-`StepContext.Lease`.
+renews the lease of its instance. A portable flow takes the lease from its wait. The waits of a native
+flow are invisible to the framework. Thus a native step uses the `Idle` lease of the binding. To use a
+different lease, set `StepContext.Lease` on the step.
 
-Before your flow waits for longer than `Idle`, set `Lease` on the step that runs before the wait. Use the
-longest time that the wait can take, plus a margin.
+If your flow waits for longer than `Idle`, do these steps:
+
+1. Set `Lease` on the step that runs before the wait.
+2. Use the longest time that the wait can take, plus a margin.
 
 ```csharp
 // the step before a wait of up to 90 days
@@ -95,15 +102,12 @@ return step.ExecuteAsync<StepOutcome>(
 The next step that completes replaces this lease. If that step does not set `Lease`, the lease becomes
 `Idle` again.
 
-You must keep the result, the event names, and the timer names free of PII. Your flow design does this.
-PII that you must keep goes out through `OnRetaining`. In the examples, `IRetainedStore` is your own
-durable store.
-
 ## Durable Task
 
 1. Extend `GovernedTaskOrchestrator<TIn,TOut>`.
 
-   Its termination hook runs `GovernedTerminationActivity` when the orchestration completes.
+   Its termination hook runs `GovernedTerminationActivity` when the orchestration completes, fails, or is
+   cancelled. On continue-as-new, the hook does not run it.
 
 2. Write the sequence with `CallActivity` and `WaitForExternalEvent`.
 3. Register the orchestrator on the worker.
@@ -117,7 +121,7 @@ public sealed class NativeOnboard : GovernedTaskOrchestrator<NativeInput, string
     protected override async Task<string> Flow(TaskOrchestrationContext context, NativeInput input)
     {
         await context.CallActivityAsync<StepOutcome>("Lookup", new SealedStep(input.Seed, context.InstanceId, 0));
-        await context.WaitForExternalEvent<bool>("accept");
+        await context.WaitForExternalEvent<RaisedEvent>("accept");   // the payload type that the gateway raises
         await context.CallActivityAsync<StepOutcome>("Assign", new SealedStep(input.Seed, context.InstanceId, 1));
         return "assigned";   // PII-free; the base orchestrator's finally runs GovernedTerminationActivity
     }
@@ -127,15 +131,15 @@ public sealed class NativeOnboard : GovernedTaskOrchestrator<NativeInput, string
 
 ## Temporal
 
-1. Write a standard `[Workflow]` with its own sequence, `WaitConditionAsync`, and timeout.
+1. Write a standard `[Workflow]` with a sequence, `WaitConditionAsync`, and a timeout.
 2. Make each step an `[Activity]` that calls `step.ExecuteAsync`.
 3. Register the `GovernedTerminationInterceptor` on the worker.
 
-   The interceptor schedules `GovernedTerminationActivities.RunTermination` when the workflow completes.
-   It also schedules it when the workflow fails or is cancelled. It does not schedule it on continue-as-new.
-   The termination runs as an activity, off the replay path.
+   The interceptor schedules `GovernedTerminationActivities.RunTermination` when the workflow completes,
+   fails, or is cancelled. On continue-as-new, the interceptor does not schedule it. The termination runs
+   as an activity, off the replay path.
 
-4. Register `termination` in DI.
+4. Register `GovernedTerminationActivities` on the worker. Construct it with your `termination`.
 
 ```csharp
 [Workflow]
@@ -154,12 +158,13 @@ public class NativeOnboard
 
     [WorkflowSignal] public Task Accept() { _accepted = true; return Task.CompletedTask; }
 }
-// GovernedSteps.Lookup(byte[] seed, long seq) => Native.RunSealed(step, Wf.Info.WorkflowId, seq, "lookup", seed)
+// [Activity] GovernedSteps.Lookup(byte[] seed, long seq)
+//     => Native.RunSealed(step, ActivityExecutionContext.Current.Info.WorkflowId!, seq, "lookup", seed)
 ```
 
 > [!CAUTION]
 > Run the termination only through the activity of the interceptor. The termination changes the key
-> store. This change is non-deterministic, so it must stay off the replay path.
+> store. This change is non-deterministic. It must stay off the replay path.
 
 ## Elsa
 
@@ -170,22 +175,23 @@ public class NativeOnboard
 5. For a durable host, resolve `GovernedStep` and `GovernedTermination` from DI inside the activities.
 
    A rehydrated instance on a new host then gets them. If you leave `Termination` unset,
-   `GovernedTerminationActivity` resolves it from DI itself.
+   `GovernedTerminationActivity` resolves it from DI.
 
 6. Anchor each step and the termination on the **same id that you sealed under**.
 
-   This id is the correlation id. `ElsaWorkflowGateway` sets it at start, and
-   `GovernedTerminationActivity` shreds under it. Elsa mints a different instance id for each create.
+   This id is the correlation id. `ElsaWorkflowGateway` sets it at start. `GovernedTerminationActivity`
+   shreds under it. Elsa mints a different instance id for each create.
+
+7. Declare each variable that your flow keeps between steps with `.WithWorkflowStorage()`.
+
+   This call persists the variable. It rehydrates the variable across a suspend and resume. Without it,
+   a native Elsa flow loses the state that it keeps between steps when it resumes. `ElsaWorkflowGateway`
+   gives the sealed seed as the workflow input `seed`. If your flow copies the seed into a variable, give
+   that variable workflow storage too.
 
 > [!WARNING]
-> Do not anchor on `WorkflowExecutionContext.Id`. The key for that id was never minted. The termination
-> seems to run, but the crypto-shred does nothing and gives no error.
-
-The variables of a native flow need `.WithWorkflowStorage()` in your Elsa registration. With this call,
-the variables of your flow persist and rehydrate across a suspend and resume. Without it, a native Elsa
-flow loses the state that it keeps between steps when it resumes. This applies to the variables of your
-flow. The two governed variables of the framework are the sealed seed and the PII-free instance id.
-They go in as workflow input.
+> Do not anchor on `WorkflowExecutionContext.Id`. The framework never minted a key for that id. The
+> termination seems to run. The crypto-shred then does nothing and gives no error.
 
 You choose the production persistence for Elsa. The Tier-2 tests use SQLite. A real deployment configures
 the Elsa EF Core provider or a different persistence provider.
@@ -208,12 +214,14 @@ var workflow = new Workflow
 
 ## Restate (cross-language)
 
-Restate has no .NET SDK. You write the native flow in Rust, the language of the sidecar. The Restate
-sidecar runs the sequence, the durable-promise wait, and the termination. It calls a small .NET
-governed-step host over HTTP:
+Restate has no .NET SDK. Thus you write the native flow in Rust, the language of the sidecar. The Restate
+sidecar runs the sequence, the durable-promise wait, and the termination. If the flow fails, the sidecar
+also calls the termination. It calls a small .NET governed-step host over HTTP:
 
 - `POST /gov-step` runs `step.ExecuteAsync`.
 - `POST /gov-terminate` runs `termination.TerminateAsync`.
+
+You write this .NET host. The package does not contain it.
 
 The [Restate adapter README](../../src/SoEx.Workflow.Runtime.Restate/README.md) gives the details.
 
@@ -221,12 +229,12 @@ The [Restate adapter README](../../src/SoEx.Workflow.Runtime.Restate/README.md) 
 
 On Zeebe, the broker owns the flow. The parts of the flow are:
 
-- Each governed step is a service task. A worker handles its job. The PII-free kind and the sequence go
-  in static task headers.
+- Each governed step is a service task. A worker handles its job. The PII-free kind goes in a static task
+  header. The worker uses the element-instance key of the job as the step sequence.
 - Each wait is a message-catch event. The message correlates on the instance id.
 - The termination is a job of a process end execution listener.
 
-1. Draw the flow as a BPMN diagram in a visual editor, Camunda Modeler or BPMN-js.
+1. Draw the flow as a BPMN diagram in a visual editor, for example Camunda Modeler or BPMN-js.
 2. Deploy the `.bpmn` file.
 3. Write the .NET side as in this example:
 
@@ -249,9 +257,9 @@ await gateway.RaiseEventAsync(instanceId, "invite-accepted");            // a co
 A native flow sets which step gets the data of a raise. Keep the event that your wait received. Give its
 payload to the one `ExecuteAsync` call that needs it.
 
-On Zeebe, the gateway publishes the payload of a raise as the process variable `__event`. After you set a
-Zeebe process variable, it persists in its flow scope. A worker that always forwards `__event` gives the
-same old raise to each later step in the scope. Thus event data is opt-in for each service task:
+On Zeebe, the gateway publishes the payload of a raise as the process variable `__event`. A Zeebe process
+variable persists in its flow scope after you set it. If a worker always forwards `__event`, each later
+step in the scope gets the same old raise. Thus event data is opt-in for each service task:
 
 1. Add an `eventVariable` task header to the task that follows the catch event.
 
@@ -266,17 +274,17 @@ using var steps = ZeebeWorkflowHost.OpenStepWorker(client, "onboard-step", step,
 
 3. To clear the variable after the task, add a BPMN output mapping that overwrites it.
 
-   This is a part of your BPMN model. The framework cannot clear the variable.
+   The output mapping is part of your BPMN model. The framework cannot clear the variable.
 
 ### Check the io-mappings
 
-The framework writes two process variables: the sealed seed and the PII-free instance id. The
-framework cannot control the io-mappings of your own BPMN. Thus `DeployAsync` lints each resource when it
-deploys it, and returns the findings. It calls `ZeebeWorkflowHost.ValidateResource` internally. You can
-also call `ValidateResource` by itself.
+The framework writes two process variables: the sealed seed and the PII-free instance id. You control the
+io-mappings in your BPMN. Thus `DeployAsync` lints each resource as it deploys it. It returns the
+findings. It calls `ZeebeWorkflowHost.ValidateResource` internally. You can also call `ValidateResource`
+separately.
 
 Each `ZeebeResourceWarning` identifies a governed task that copies `seed` or `instanceId` into a different
-journaled variable. The warnings are advisory. The deployment continues when there are warnings.
+journaled variable. The warnings are advisory. A deployment with warnings continues.
 
 1. Examine the list of warnings that `DeployAsync` returns.
 2. Decide if you correct the mapping or stop the deployment.

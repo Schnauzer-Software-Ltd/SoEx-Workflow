@@ -3,15 +3,17 @@
 
 # Choose a message serializer
 
-SoEx has several message serializers. A governed flow runs on each of them. There are two kinds of
-serializer:
+SoEx has several message serializers. A governed flow runs on each of them. The serializers are of two
+kinds:
 
-- A binding serializer binds each value to its declared type. It writes no type markers, so a reader
-  cannot be misled by a marker. You must declare some types at startup. The stock `DefaultPipeline`
-  selects System.Text.Json (`JsonMessageSerializer`), which is a binding serializer. BoundJson is also a
-  binding serializer.
-- The open serializer is the Newtonsoft `OpenJsonMessageSerializer`. It writes a type marker beside each
-  value. It needs no declared types.
+- A binding serializer binds each value to its declared type. It writes a type marker only where the
+  declared type does not identify the value: a slot of type `object`, or a base type that has declared
+  variants. It reads a marker only if the marker names a declared known type. Thus you must declare these
+  types at startup. The stock `DefaultPipeline` selects System.Text.Json (`JsonMessageSerializer`), a
+  binding serializer. BoundJson (`BoundJsonMessageSerializer`) is also a binding serializer.
+- The open serializer is the Newtonsoft `OpenJsonMessageSerializer`. It writes the .NET type name beside
+  each object value. When it reads, it constructs the type that the marker names. It needs no declared
+  types.
 
 ## Declare the known types
 
@@ -24,18 +26,17 @@ type is `object`:
   `Loop.CarryState`, `WaitForEvent.OnTimeout` and `EventBranch.OnEvent` hold your step DTOs.
 
 `WorkflowKnownTypes.Framework` holds the framework types for these places: `SubjectContext`,
-`EventBranch`, and each `WorkflowAction` variant. Your step DTOs are the other part. The framework cannot
-know them, so you declare them.
+`EventBranch`, and each `WorkflowAction` variant. Your step DTOs are the other part. Only your code knows
+them. You declare them.
 
-The event-data argument, if your step operation declares one, uses the same envelope slot rule as the
-step DTO. A closed-hierarchy event type needs its variants registered, as a step hierarchy does.
-
-1. Start a `KnownTypes` list with `WorkflowKnownTypes.Framework`.
-2. Add each concrete variant of each closed-hierarchy step DTO.
+If your step operation declares an event-data argument, that argument uses the same envelope slot rule as
+the step DTO. Register each variant of a closed-hierarchy event type, as for a step hierarchy.
 
 A closed hierarchy has one base type declared on the operation and one variant for each step kind. The
 variant is the type that travels on the wire.
 
+1. Start a `KnownTypes` list with `WorkflowKnownTypes.Framework`.
+2. Add each concrete variant of each closed-hierarchy step DTO.
 3. Pass the known types to `builder.SoEx`.
 
 ```csharp
@@ -59,12 +60,12 @@ names the type.
 
 > [!WARNING]
 > Declare each known type on each reading host. If a host reads an ambient-context entry of an undeclared
-> type, it drops the entry and continues. The `SubjectContext` entry can then go missing with no error.
+> type, the host drops the entry and continues. The `SubjectContext` entry can then disappear with no
+> error.
 
 ## Select a different serializer
 
-The pipeline names the serializer. To select a different serializer, set one property on
-`DefaultPipeline`.
+The pipeline names the serializer. The `MessageSerializer` property of `DefaultPipeline` selects it.
 
 1. Set `MessageSerializer` on a new `DefaultPipeline`.
 
@@ -76,9 +77,12 @@ using SoEx.Topology.Pipeline;
 var pipeline = new DefaultPipeline { MessageSerializer = new PipelineSerializer<OpenJsonMessageSerializer>() };
 ```
 
-2. Pass the pipeline with the topology: `builder.SoEx(topology, knownTypes, pipeline)`.
+2. Give the pipeline to SoEx. The method depends on the type of your topology:
 
-Alternatively, set the pipeline as `Defaults` on a `Topology.System`.
+   - For a `Topology.System`, set the pipeline as `Defaults` on the system. Then call
+     `builder.SoEx(system, knownTypes)`.
+   - For a `Topology.Host`, pass the pipeline as the third argument:
+     `builder.SoEx(host, knownTypes, pipeline)`.
 
 The open serializer needs no known types. BoundJson needs the known types, as in
 [Declare the known types](#declare-the-known-types).
@@ -86,7 +90,7 @@ The open serializer needs no known types. BoundJson needs the known types, as in
 ## Name the contract when you seal outside the governed step
 
 `GovernedStep<I>` knows the entrypoint contract. It reads and writes each envelope against that contract.
-A `WorkflowSealer` that you build yourself does not know the contract.
+A `WorkflowSealer` that you create knows the contract only when you give it.
 
 1. Pass the contract to the `WorkflowSealer` constructor as `contract`.
 
@@ -94,23 +98,37 @@ A `WorkflowSealer` that you build yourself does not know the contract.
 var sealer = new WorkflowSealer(keys, serializer, nameof(IOnboardManager.Run), contract: typeof(IOnboardManager));
 ```
 
-The endpoint reads a step envelope against the contract, so the seal must write the envelope the same way.
-The open serializer ignores the `contract` argument. For this reason, the argument is optional.
+The endpoint reads each step envelope against the contract. The seal must write the envelope against the
+same contract. The open serializer ignores the `contract` argument. For this reason, the argument is
+optional.
 
 > [!CAUTION]
-> Pass `contract` when you use a binding serializer, including the stock one. Without it, the seal and the
-> endpoint name the step DTO on the wire differently. A concrete DTO still reads correctly. A closed
-> hierarchy fails, and closed hierarchies are the most likely flows in production.
+> Pass `contract` when you use a binding serializer, including the stock one. If you omit it, the seal and
+> the endpoint name the step DTO on the wire differently. A concrete DTO still reads correctly. A closed
+> hierarchy fails. Closed hierarchies are the most likely flows in production.
 
-`GatewaySealGuard` takes the same optional `contract` argument. It usually does not need it. A gateway
-usually serves several flows, and the guard checks only that the bytes parse as an envelope.
+`GatewaySealGuard` takes the same optional `contract` argument. The guard checks only that the bytes do not
+parse as a plaintext envelope. A gateway usually serves several flows. Thus the guard usually needs no contract.
 
-## Declared types on the wire
+## Type markers on the wire
 
-Arguments and results cross the wire as their declared types. The wire holds no data that tells the
-reader which type to construct. The reader constructs the type that it expects. Thus the data on the wire
-cannot make the reader construct a different type. With each serializer, the seal is the security
-boundary. The framework gives a serializer only bytes that the framework decrypted itself.
+Each serializer writes different type data:
+
+| Serializer | What it writes | What it constructs when it reads |
+|---|---|---|
+| System.Text.Json (`JsonMessageSerializer`) | A declared concrete type: no marker. An `object` slot or a base type with declared variants: a marker that names the type. | Only a declared known type. An unknown marker fails. |
+| BoundJson (`BoundJsonMessageSerializer`) | A marker only where the value type is different from the declared type. | Only a declared known type. An unknown marker fails. |
+| Open (`OpenJsonMessageSerializer`) | The .NET type name of each object value. | The type that the marker names. |
+
+With the open serializer, the data on the wire controls which type the reader constructs. Thus the seal is
+the security boundary. The framework reads a step envelope only after it decrypts the envelope under the
+instance key.
+
+> [!CAUTION]
+> `GatewaySealGuard.RequireSealed` is an exception. It parses the bytes from the gateway caller before any
+> decryption, to find a plaintext envelope. With the open serializer, these caller bytes can name a type to
+> construct. Authorize each gateway caller before the guard runs. See
+> [Authorize the gateway seam](authorize-the-gateway-seam.md).
 
 ## See also
 

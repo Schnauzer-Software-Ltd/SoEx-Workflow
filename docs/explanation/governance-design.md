@@ -8,7 +8,7 @@ termination. Three runtime-agnostic services supply these controls:
 
 - the per-instance key store
 - the subject index
-- the idempotency store, which is optional.
+- the idempotency store, which is optional
 
 This page describes the role of each service and how the services work together. For their API, see
 [Governance services](../reference/governance-services.md).
@@ -17,8 +17,7 @@ This page describes the role of each service and how the services work together.
 
 The framework applies all governance at one seam: `GovernedStep` for each step, and
 `GovernedTermination` at the end. Each runtime wires this seam in the same way. Governance is
-trustworthy only if no consumer can bypass it. The seam does the encryption, so consumer code has no
-encryption step to forget.
+trustworthy only if each consumer goes through it. The seam does the encryption for all consumer code.
 
 Each service answers one question:
 
@@ -30,40 +29,47 @@ Each service answers one question:
 
 ## The per-instance key
 
-The scope of each key is one instance. When the framework destroys the key of one instance, it forgets
-that instance and nothing else. Thus crypto-shred is precise. A key with a larger scope, such as per
-subject, per tenant, or global, forces a choice between two bad results. A shared key makes a destroy
-forget too much. The alternative is to track which bytes belong to which person, and that defeats the
-purpose.
+The scope of each key is one instance. When the framework destroys the key of an instance, it forgets
+that instance only. Crypto-shred is thus precise.
+
+A key for each subject, for each tenant, or for the whole system covers more than one instance. Such a
+key forces a choice between two bad results:
+
+- A destroy of the shared key forgets too much.
+- The framework tracks which bytes belong to which person. That tracking defeats the purpose of the key.
 
 The key store mints the key lazily on first use. It hard-deletes the key at termination.
 `InMemoryInstanceKeyStore` uses AES-256-GCM. The interface is small by design. It has five operations:
-mint, seal, unseal, destroy, and a check that the key is still live. Thus any store that can hold and
-destroy a secret can back it: a database, a KMS, an HSM, or the Transit engine of OpenBao. The key store
-must be durable and shared. See
+mint, seal, unseal, destroy, and a check that the key is still live.
+
+Any store that can hold and destroy a secret can back the interface: a database, a KMS, an HSM, or the
+Transit engine of OpenBao. The key store must be durable and shared. See
 [crypto-shred and erasure](crypto-shred-and-erasure.md#what-makes-the-shred-hold-a-durable-shared-key-store).
 All other properties of the key store are deployment choices.
 
 ## The subject index
 
-Crypto-shred forgets an instance. A right-to-erasure request names a person. The subject index connects
-the person to the instances. When a governed step runs with a `SubjectContext.Managed(...)`, the
-framework records an edge from that subject to the instance. When a request arrives,
-`ErasureCoordinator` lists each instance that the subject touched. The list includes instances that the
-requester does not know about.
+A right-to-erasure request names a person. Crypto-shred forgets an instance. The subject index connects
+the person to the instances.
 
-The index is additive and multi-subject. One instance can touch several people, and one person can be
-in many instances. The framework prunes the index at termination, so the index does not grow without
-limit. A step adds to the index when it declares, on the action that it returns, the people that it
-learned about. The framework indexes these subjects immediately. Thus an erasure request that arrives
-while the instance is parked still reaches the instance.
+When a governed step runs with a `SubjectContext.Managed(...)`, the framework records an edge from that
+subject to the instance. When a request arrives, `ErasureCoordinator` lists each instance that the
+subject touched. The list includes instances that the requester does not know about.
 
-The framework also carries these subjects onto the sealed continuation. From that point, the name
-guards cover them. In production, the index must be durable and shared, as the key store must be. If
-the index is not durable and shared, erasure routing cannot see instances that ran in another process.
+The index is additive and multi-subject. One instance can touch several people. One person can be in
+many instances. The framework prunes the index at termination. The size of the index thus stays
+bounded.
 
-You can mark a subject `External` in the place of `Managed`. The framework then does not index or erase
-that subject. Use `External` when another system owns the lifecycle of the subject.
+A step adds to the index when it declares the people that it learned about. It declares them on the
+action that it returns. The framework indexes these subjects immediately. Thus, if an erasure request
+arrives while the instance is parked, the request still reaches the instance. The framework also carries these
+subjects onto the sealed continuation. From that point, the name guards cover them.
+
+In production, the index must be durable and shared, as the key store must be. If the index is not
+durable and shared, erasure routing cannot see instances that ran in another process.
+
+You can mark a subject `External` in the place of `Managed`. The framework indexes and erases only
+`Managed` subjects. Use `External` when another system owns the lifecycle of the subject.
 
 ## Idempotency
 
@@ -75,11 +81,13 @@ same step at the same sequence applies its effect one time, for any number of de
 The idempotency store is optional for two reasons:
 
 - Some steps have no side effects.
-- The correct backing store depends on your durability needs. Use in-memory for one process. Use
-  compare-exchange for exactly-once across a fleet.
+- The correct backing store depends on your durability needs. An in-memory store serves one process. A
+  compare-exchange store gives exactly-once across a fleet.
 
-If you wire the idempotency store, the same triple also keys the idempotent outward write in
-`OnRetaining`. Thus retention also survives redelivery.
+The termination uses a key of the same shape. The framework gives it to `OnRetaining` as
+`RetainingContext.IdempotencyKey`. Your outward write in `OnRetaining` uses this key to stay idempotent.
+Retention thus also survives redelivery. The framework gives this key whether or not you wire the
+idempotency store.
 
 ## How they compose
 
@@ -87,12 +95,12 @@ One governed step uses all three services:
 
 - It mints or uses the key to seal the data that it journals.
 - It indexes the subject, so that erasure can find the subject later.
-- If the idempotency store is wired, it checks the triple, so a redelivery has no effect.
+- If the idempotency store is wired, it checks the triple. A redelivery then has no effect.
 
-The termination completes the lifecycle. It uses the key store to shred and the subject index to prune.
-You can replace each service independently. An example is an in-memory index with a RavenDB key store.
-Any other combination is also possible. The services meet only at the seam and do not depend on each
-other.
+The termination completes the lifecycle. It shreds with the key store and prunes with the subject index.
+
+The services are independent of each other. They meet only at the seam. You can replace each service
+separately, in any combination. An example is an in-memory index with a RavenDB key store.
 
 ## See also
 
