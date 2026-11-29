@@ -67,7 +67,8 @@ SoEx-Workflow supports six runtimes:
 
 - Durable Task
 - Temporal
-- Elsa
+- Elsa (before you use it, decide how you get its json-everything packages. See the
+  [Elsa adapter README](src/SoEx.Workflow.Runtime.Elsa/README.md#the-json-everything-packages).)
 - Restate
 - Camunda 8 / Zeebe
 - InProc
