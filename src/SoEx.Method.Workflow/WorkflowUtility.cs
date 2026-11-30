@@ -194,13 +194,19 @@ public sealed class WorkflowUtility(
 
     // The resolve callback every maintenance pass shares: the owning entry component's erasure termination,
     // keyed by the termination idempotency key. Unbounded (the utility does not know an instance's bound).
-    // With one manager this is the single framework proxy; with several, resolveErasureFor names the owner's
-    // contract per instance. A null contract (owner unresolved) returns a null target, which the coordinator
+    // With one manager this is the single framework proxy. When the flows declare their erasure contracts, the
+    // contract of the instance's flow (by prefix); with a resolveErasureFor router, whatever it names. A null contract (owner unresolved) returns a null target, which the coordinator
     // surfaces as a not-erased outcome — never a silent drop and never a shred against the wrong contract.
     private ErasureTarget? Target(string instanceId)
     {
-        IErasureEvent? contracts = resolveErasureFor is not null
-            ? resolveErasureFor(instanceId)
+        if (resolveErasureFor is not null && seam.DeclaresErasure)
+        {
+            throw new InvalidOperationException(
+                "the flows declare their erasure contracts and a resolveErasureFor router is also supplied. Use one of them.");
+        }
+
+        IErasureEvent? contracts = resolveErasureFor is not null ? resolveErasureFor(instanceId)
+            : seam.DeclaresErasure ? seam.ErasureFor(instanceId)
             : SoEx.Proxy.ForService<IErasureEvent>();
         return contracts is null
             ? null

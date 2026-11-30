@@ -40,12 +40,19 @@ It has these parts:
 
 ## In a real system
 
-In a real system, each Manager is a separate SoEx subsystem. Each Manager has these parts:
+The default shape is one utility for each Manager. Use a shared utility only if all the Managers are in
+one trust boundary. See
+[Share one utility between Managers](../../docs/reference/erasure-api.md#share-one-utility-between-managers-advanced).
+
+If you share a utility, each Manager is a separate SoEx subsystem. Each Manager has these parts:
 
 - an entrypoint
 - a gateway
 - a `GovernedTermination` over the shared stores
+- its own erasure contract. The contract inherits `IErasureEvent` in the namespace of the Manager.
 
-The composition gives the same routing map to the utility. By design, the natural completion path is
+The SoEx host declares each erasure contract as an endpoint of its Manager and as a system client. Each
+flow declares the contract of its Manager with `WorkflowSeam.Connect<TErasure>`. This example uses
+contract objects in one process instead of SoEx proxies, so it gives the utility a router instead. By design, the natural completion path is
 already separate for each Manager. Only the erase and sweep fan-out of the utility needs the routing that
 this example shows. A request starts that fan-out.

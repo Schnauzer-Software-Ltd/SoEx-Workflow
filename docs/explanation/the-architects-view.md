@@ -47,6 +47,12 @@ membership.Manager  ──proxy──▶  membership-workflow.WorkflowUtility   
 Each call goes across subsystems through the framework. Thus the closed architecture of the Method stays
 intact. Calls inside a subsystem do not go sideways.
 
+Each Manager has its own workflow subsystem. The utility of a Manager holds only the instances of that
+Manager. Thus the stores, the maintenance settings and the lifecycle of the utility are isolated for each
+Manager. A system with three Managers has three workflow subsystems. Many Managers can share one utility.
+This is an advanced option. See
+[Share one utility between Managers](../reference/erasure-api.md#share-one-utility-between-managers-advanced).
+
 The utility drives erasure back into your entrypoint through a second framework proxy. This return proxy
 resolves through the `IErasureEvent` system client that your composition root already registered. Thus
 your composition root has one registration. The two proxies make no cycle.
@@ -100,7 +106,10 @@ step and the governed termination on that endpoint, and gives them to the runtim
 - the `WorkflowSealer`
 - the message serializer.
 
-Call `WorkflowSeam.Connect(flowKey, gateway, sealer, serializer)` one time for each flow that you host.
+Call `WorkflowSeam.Connect(flowKey, gateway, sealer, serializer)` one time for each flow that you host. When
+Managers share a utility, call `WorkflowSeam.Connect<TErasure>(...)` instead, with the erasure contract of
+the Manager that owns the flow. See
+[Declare the erasure contract on each flow](../reference/erasure-api.md#declare-the-erasure-contract-on-each-flow).
 
 The gateway and the binding hide the runtime, which is a volatility. The runtime is Temporal, Durable
 Task, Elsa, Restate, Camunda 8 / Zeebe, or InProc. You choose it at composition. A change of runtime

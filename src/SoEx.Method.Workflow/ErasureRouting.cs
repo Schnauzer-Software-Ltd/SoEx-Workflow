@@ -4,9 +4,11 @@ namespace SoEx.Method.Workflow;
 
 /// <summary>
 /// Builds the per-instance erasure routing a multi-manager <see cref="WorkflowUtility"/> needs: given an
-/// instance id, which manager's <see cref="IErasureEvent"/> owns it. The framework's by-type proxy can name
-/// only one contract, so when several managers share one utility the composition supplies this routing
-/// instead.
+/// instance id, which manager's <see cref="IErasureEvent"/> owns it. Without routing, the utility resolves the
+/// one <see cref="IErasureEvent"/> client of its container, which suits the default of one utility per manager.
+/// When several managers share one utility, each declares its own contract that inherits
+/// <see cref="IErasureEvent"/> in its own namespace (SoEx binds a channel per contract type), and the
+/// composition supplies this routing to reach the owner's contract.
 /// <para>
 /// The routing keys on the instance-id prefix. <see cref="DeterministicInstanceId"/> mints ids as
 /// <c>{prefix}-{32 hex}</c>, and the prefix names the flow; namespacing it per manager

@@ -32,7 +32,9 @@ the full workflow by hand, one event at a time.
   no runtime server: `dotnet run --project examples/Statechart`.
 - **MultiManager**: two business Managers on one workflow utility. A right-to-erasure request goes to the
   Manager that owns each instance. The example is a console program. It needs no runtime server:
-  `dotnet run --project examples/MultiManager`.
+  `dotnet run --project examples/MultiManager`. The default shape is one utility for each Manager. A
+  shared utility is an advanced option. See
+  [One utility for each Manager](../docs/reference/erasure-api.md#one-utility-for-each-manager).
 
 ## Run the web control panel
 

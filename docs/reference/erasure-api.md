@@ -160,42 +160,136 @@ EF Core implementations are also shipped. If a log is not wired, the pass that n
 | `IErasureRequestRegistry` | `EraseAsync` and `EraseInstancesAsync` (thus the drain) | the open erasure requests. The log stores each subject as a one-way `ISubjectProtector` token only. The log keeps no recoverable plaintext at rest. |
 | `IPendingErasureRequests` | `RequestEraseAsync` | the admitted requests that the drain has not processed. This log is the durable intake of the asynchronous front door. |
 
-## Multiple managers on one utility
+## One utility for each Manager
 
-Many Managers (different entrypoints) can share one `WorkflowUtility`. Each Manager has a separate
-`IErasureEvent`. Thus the utility needs a route from each instance to the contract of its Manager. Give
-the `resolveErasureFor` parameter of the utility a router for each instance. `ErasureRouting`
-(`SoEx.Method.Workflow`) makes a router from the prefix of the instance id:
+Give each Manager its own `WorkflowUtility`, in its own workflow subsystem. This is the default shape.
+
+- The utility has one `IErasureEvent` client in its SoEx container. It gets that client from
+  `SoEx.Proxy.ForService<IErasureEvent>()`. You do not supply a router, and you do not declare a contract
+  on the flows. You can declare `IErasureEvent` on every flow with `Connect<IErasureEvent>`. The result is
+  the same. See [Declare the erasure contract on each flow](#declare-the-erasure-contract-on-each-flow).
+- Each utility has its own key store, subject index and maintenance logs. A Manager can reach only its own
+  flows. Another Manager cannot start, raise or read subjects in them.
+- Set the sweep threshold and the deadline window for the flows of that Manager only.
+- You can upgrade, drain or stop one utility. The other Managers are not affected.
+
+### Erase a subject across Managers
+
+A right-to-erasure request must reach every utility. Your ingress calls `RequestEraseAsync(subject)` on
+the `External.IWorkflowUtility` of each utility. Send the request to all utilities. You do not need to
+know which Managers hold the subject:
+
+- A utility looks for the subject in its own index. It calls its Manager only for the instances that it
+  finds.
+- If a utility has no instance for the subject, its drain calls no Manager. The utility records a pending
+  request with no instance ids. The next drain marks it as drained. The record holds a hash of the
+  subject, not the subject.
+
+## Share one utility between Managers (advanced)
+
+Many Managers can share one `WorkflowUtility`. Use this shape only if all the Managers are in one trust
+boundary and one data-residency boundary. The Managers then share these items:
+
+- the key store and the subject index
+- the sweep threshold. It must be longer than the longest legitimate flow of all the Managers.
+- the deadline window and the maintenance cadence
+- the availability and the version of the utility
+
+The utility does not check which Manager calls it. A Manager can start, raise or read subjects in the
+flows of another Manager.
+
+> [!WARNING]
+> **Always declare the erasure contract on each flow when Managers share a utility.** If no flow declares a
+> contract, the utility sends the erasure of every instance to the one `IErasureEvent` client of its
+> container. A Manager then gets the erasure calls for the instances of another Manager. No error occurs.
+
+### Give each Manager its own erasure contract
+
+SoEx binds one channel for each contract type. Thus each Manager declares its own erasure contract. The
+contract has the same name in the namespace of the Manager. It inherits `IErasureEvent` and adds no
+members:
 
 ```csharp
-Func<string, IErasureEvent?> routing = ErasureRouting.ByPrefix(new Dictionary<string, IErasureEvent>
-{
-    ["onboarding"] = onboardingErasure,   // instance ids minted as "onboarding-…"
-    ["billing"]    = billingErasure,       // "billing-…"
-});
-var utility = new WorkflowUtility(seam, keys, index, resolveErasureFor: routing, pending: pending);
+namespace Membership.Onboarding;
+public interface IErasureEvent : SoEx.Workflow.IErasureEvent;
+
+namespace Membership.Billing;
+public interface IErasureEvent : SoEx.Workflow.IErasureEvent;
 ```
 
-The [multi-manager example](../../examples/MultiManager) makes the utility with `new`, as above. With a
-router, the utility does not need a SoEx proxy to find the contracts. Without a router, the utility gets
-the contract from `SoEx.Proxy.ForService<IErasureEvent>()`. That call works only when SoEx hosts the
-utility.
+Declare the contract at namespace level. A nested contract type is not a valid SoEx address.
 
-- `PrefixOf(instanceId)` reads the flow prefix of an id.
-- `DeterministicInstanceId` mints ids in the form `{prefix}-{hex}`.
-- An unknown prefix routes to `null`. The coordinator then reports a not-erased outcome. It does not
-  shred with the wrong contract.
-- If you do not set the router, the utility uses the single-Manager behavior. It uses the one
-  `IErasureEvent` client of the SoEx container for each instance.
+When the host starts, declare each contract in two places:
+
+- as an endpoint of the Manager subsystem, next to the other contracts of the Manager:
+  `new InProcBinding<Onboarding.IErasureEvent>("onboarding")`
+- as a system client: `new Topology.Client<Onboarding.IErasureEvent> { SubSystem = "onboarding", ... }`
+
+The utility code knows only `SoEx.Workflow.IErasureEvent`. The composition root of the workflow host knows
+the contract of each Manager. The workflow host already references the contracts of each Manager, because
+it runs the steps of each Manager.
+
+This wiring is tested with the SoEx InProc, gRPC and NATS transports. The tests use one Manager subsystem for
+each Manager and one utility subsystem.
+
+### Declare the erasure contract on each flow
+
+Connect each flow with `WorkflowSeam.Connect<TErasure>`. `TErasure` is the erasure contract of the Manager
+that owns the flow:
+
+```csharp
+seam.Connect<Membership.Onboarding.IErasureEvent>("membership.onboard", onboardGateway, onboardSealer, serializer);
+seam.Connect<Membership.Billing.IErasureEvent>("billing.invoice", billingGateway, billingSealer, serializer);
+
+var utility = new WorkflowUtility(seam, keys, index, pending: pending);
+```
+
+The utility reads the prefix of each instance id. The prefix is the flow key. The utility sends the
+erasure of the instance to the contract of that flow. It resolves the proxy of the contract in its own
+request. Thus you write no router.
+
+- Declare the same contract on every flow of one Manager.
+- The prefix of an instance id must be the flow key. `DeterministicInstanceId.For(flowKey, ...)` and
+  `DeterministicInstanceId.Keyed(secret, flowKey, ...)` mint ids in the form `{flowKey}-{hex}`.
+- An instance whose prefix is not a connected flow has no owner. The coordinator reports a not-erased
+  outcome. It does not shred with the wrong contract.
+
+The seam has a guard. Either every flow declares an erasure contract, or no flow declares one. If you
+connect a flow without a contract and another flow with a contract, `Connect` throws
+`InvalidOperationException`. A mix would leave the owner of the undeclared flow unknown.
+
+### Use a router instead
+
+You can give the `resolveErasureFor` parameter of the utility a router instead. Do not use a router and
+declared contracts together: the first erasure pass then throws `InvalidOperationException`.
+
+The router reads the prefix of the instance id with `ErasureRouting.PrefixOf`. It returns the proxy of the
+Manager that owns the prefix. Resolve the proxy inside the router. `SoEx.Proxy.ForService` resolves from
+the scope of the current request of the utility. That scope does not exist when you build the utility.
+
+```csharp
+static IErasureEvent? RouteToOwner(string instanceId) => ErasureRouting.PrefixOf(instanceId) switch
+{
+    "membership.onboard" => SoEx.Proxy.ForService<Membership.Onboarding.IErasureEvent>(),
+    "billing.invoice"    => SoEx.Proxy.ForService<Membership.Billing.IErasureEvent>(),
+    _                    => null,
+};
+
+var utility = new WorkflowUtility(seam, keys, index, resolveErasureFor: RouteToOwner, pending: pending);
+```
+
+`ErasureRouting.ByPrefix` makes a router from a map of contract objects. Use it when you already have the
+objects, for example in one process without SoEx hosting. The
+[multi-manager example](../../examples/MultiManager) does this. An unknown prefix routes to `null`.
 
 The drain terminates each instance synchronously. It calls the `IErasureEvent` of the Manager that owns
 that instance.
 
 > [!WARNING]
-> **In production, map each deployed flow in the routing map.** If the prefix of an instance is not in
-> the map, the coordinator reports the instance as unresolved. The instance stays un-erased. The
-> framework keeps its key. Thus a missing entry keeps a subject unforgotten, and no error occurs.
-> Update the map when you deploy Managers. Monitor for unresolved outcomes.
+> **In production, connect or route each deployed flow.** If the prefix of an instance is not a connected
+> flow (or is not in the router), the coordinator reports the instance as unresolved. The instance stays
+> un-erased. The framework keeps its key. Thus a missing flow keeps a subject unforgotten, and no error
+> occurs. Update the wiring when you deploy Managers. Monitor for unresolved outcomes.
 >
 > Give each Manager a namespace for its flow prefixes, for example `membership.onboard` and
 > `billing.invoice`. Then two Managers cannot mint the same instance id into the shared stores. The

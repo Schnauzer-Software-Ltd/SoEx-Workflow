@@ -15,18 +15,64 @@ namespace SoEx.Method.Workflow;
 /// </summary>
 public sealed class WorkflowSeam
 {
-    /// <summary>One flow's wiring: how to start/raise events on it and how to seal its steps.</summary>
-    public sealed record FlowSeam(IWorkflowGateway Gateway, WorkflowSealer Sealer, IMessageSerializer Serializer);
+    /// <summary>One flow's wiring: how to start/raise events on it and how to seal its steps.
+    /// <paramref name="Erasure"/> resolves the erasure contract of the Manager that owns the flow, when the host
+    /// declared one with <see cref="Connect{TErasure}"/>; <c>null</c> when it did not.</summary>
+    public sealed record FlowSeam(
+        IWorkflowGateway Gateway, WorkflowSealer Sealer, IMessageSerializer Serializer, Func<IErasureEvent>? Erasure = null);
 
     private readonly Dictionary<string, FlowSeam> _flows = new(StringComparer.Ordinal);
 
-    /// <summary>Wires (or rewires) one flow. Called by the host at startup, before any start/raise is served.</summary>
+    /// <summary>Wires (or rewires) one flow with no declared erasure contract. The utility then reaches the one
+    /// <see cref="IErasureEvent"/> client of its container for every instance — the default of one utility per
+    /// Manager. Called by the host at startup, before any start/raise is served.</summary>
+    /// <exception cref="InvalidOperationException">Another flow on this seam declares an erasure contract.</exception>
     public void Connect(string flowKey, IWorkflowGateway gateway, WorkflowSealer sealer, IMessageSerializer serializer) =>
-        _flows[flowKey] = new FlowSeam(gateway, sealer, serializer);
+        Wire(flowKey, new FlowSeam(gateway, sealer, serializer));
+
+    /// <summary>
+    /// Wires (or rewires) one flow and declares the erasure contract of the Manager that owns it. The utility
+    /// routes the erasure of each instance to the contract of its flow (the instance-id prefix is the flow key),
+    /// resolved as a SoEx proxy in the utility's request. Declare the same contract on every flow of one
+    /// Manager. When Managers share a utility, each declares its own contract: an interface in its own namespace
+    /// that inherits <see cref="IErasureEvent"/>, registered as the Manager's endpoint and as a system client.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Another flow on this seam declares no erasure contract. Either
+    /// every flow declares one or none does: a flow without one leaves the owner of its instances unknown.</exception>
+    public void Connect<TErasure>(string flowKey, IWorkflowGateway gateway, WorkflowSealer sealer, IMessageSerializer serializer)
+        where TErasure : class, IErasureEvent =>
+        Wire(flowKey, new FlowSeam(gateway, sealer, serializer, static () => SoEx.Proxy.ForService<TErasure>()));
 
     /// <summary>The wiring for a flow, or a clear failure if this host did not wire it (e.g. a native-only flow
     /// on a portable runtime).</summary>
     public FlowSeam For(string flowKey) =>
         _flows.TryGetValue(flowKey, out FlowSeam? flow) ? flow
             : throw new InvalidOperationException($"the '{flowKey}' flow is not wired to a workflow runtime on this host");
+
+    /// <summary><c>true</c> when the flows declare their erasure contracts (then every flow does).</summary>
+    internal bool DeclaresErasure => _flows.Values.Any(f => f.Erasure is not null);
+
+    /// <summary>The erasure contract of the flow that owns <paramref name="instanceId"/>, by its prefix; <c>null</c>
+    /// when no wired flow has that prefix (the owner is unresolved). Only meaningful when
+    /// <see cref="DeclaresErasure"/>.</summary>
+    internal IErasureEvent? ErasureFor(string instanceId) =>
+        _flows.TryGetValue(ErasureRouting.PrefixOf(instanceId), out FlowSeam? flow) ? flow.Erasure?.Invoke() : null;
+
+    // The guard: either every flow declares its erasure contract or none does. A mix would leave the instances of
+    // an undeclared flow with no owner, or send them to whichever contract the container happens to hold.
+    private void Wire(string flowKey, FlowSeam flow)
+    {
+        bool declares = flow.Erasure is not null;
+        string? other = _flows
+            .Where(f => f.Key != flowKey && (f.Value.Erasure is not null) != declares)
+            .Select(f => f.Key)
+            .FirstOrDefault();
+        if (other is not null)
+        {
+            throw new InvalidOperationException(declares
+                ? $"the '{flowKey}' flow declares an erasure contract but the '{other}' flow does not. Declare the erasure contract on every flow, or on none."
+                : $"the '{flowKey}' flow declares no erasure contract but the '{other}' flow does. Declare the erasure contract on every flow, or on none.");
+        }
+        _flows[flowKey] = flow;
+    }
 }
