@@ -26,11 +26,14 @@ public interface IWorkflowUtility
     /// Raises a business event onto a running flow. The waiting flow resumes into its own pre-sealed
     /// continuation; <see cref="WorkflowEvent.Data"/> travels with it, and <see cref="WorkflowEvent.RaiseId"/>
     /// makes a repeated raise a quiet no-op.
+    /// <para>Returns <see cref="RaiseOutcome.Delivered"/> <c>false</c> when the runtime resumed nothing, so the
+    /// caller can retry the raise. The result is data, not an exception, because it must cross the proxy
+    /// boundary the manager reaches the utility over.</para>
     /// <para>One operation taking a DTO rather than a parameter list or overloads: SoEx validates an endpoint
     /// contract for duplicate operation names and refuses the whole topology at composition, so a same-named
     /// overload on this seam would take every host down at start-up.</para>
     /// </summary>
-    Task RaiseEventAsync(WorkflowEvent raise);
+    Task<RaiseOutcome> RaiseEventAsync(WorkflowEvent raise);
 
     /// <summary>Recovers the subjects the durable index still maps to an instance — backs a manager's
     /// <c>OnRetaining</c> must-retain carve-out while the per-instance key is still live.</summary>

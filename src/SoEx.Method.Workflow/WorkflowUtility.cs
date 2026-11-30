@@ -62,7 +62,7 @@ public sealed class WorkflowUtility(
         }
     }
 
-    public Task RaiseEventAsync(SubSystem.WorkflowEvent raise)
+    public async Task<SubSystem.RaiseOutcome> RaiseEventAsync(SubSystem.WorkflowEvent raise)
     {
         ArgumentNullException.ThrowIfNull(raise);
 
@@ -78,16 +78,23 @@ public sealed class WorkflowUtility(
         }
 
         WorkflowSeam.FlowSeam flow = seam.For(raise.FlowKey);
-        if (raise.Data is null)
-        {
-            return flow.Gateway.RaiseEventAsync(raise.InstanceId, raise.Name, raiseId: raise.RaiseId);
-        }
 
         // Sealed as event DATA, not as a step: the flow's own continuation still decides what runs next, and
         // this only supplies what the raiser knows. The seal refuses here if the flow's operation has no
         // parameter to receive it, so the caller is told at the raise rather than the instance parking later.
-        return flow.Gateway.RaiseEventAsync(
-            raise.InstanceId, raise.Name, flow.Sealer.SealEventData(raise.InstanceId, raise.Data), raise.RaiseId);
+        byte[]? payload = raise.Data is null ? null : flow.Sealer.SealEventData(raise.InstanceId, raise.Data);
+        try
+        {
+            await flow.Gateway.RaiseEventAsync(raise.InstanceId, raise.Name, payload, raise.RaiseId);
+            return new SubSystem.RaiseOutcome(Delivered: true);
+        }
+        catch (WorkflowRaiseNotDeliveredException)
+        {
+            // The runtime resumed nothing, so the raise had no effect and can be retried. Reported as data
+            // because it must survive the proxy boundary back to the manager, where an exception would be
+            // decoupled to a generic fault the caller can't tell apart from a real failure.
+            return new SubSystem.RaiseOutcome(Delivered: false);
+        }
     }
 
     public Task<string[]> SubjectsForAsync(string instanceId) =>

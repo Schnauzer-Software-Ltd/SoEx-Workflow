@@ -91,6 +91,20 @@ catch (WorkflowRaiseNotDeliveredException)
 }
 ```
 
+A Manager calls `SubSystem.IWorkflowUtility` through a proxy. The proxy does not carry the exception to
+the Manager. Thus the utility catches `WorkflowRaiseNotDeliveredException` and returns
+`RaiseOutcome(Delivered: false)`. Other failures stay exceptions. Read the outcome. Retry the raise after a
+short delay:
+
+```csharp
+RaiseOutcome outcome = await utility.RaiseEventAsync(
+    new WorkflowEvent("onboard", instanceId, "account-verified") { RaiseId = "verified" });
+if (!outcome.Delivered)
+{
+    // The raise had no effect. Retry it later with the same raise id.
+}
+```
+
 ## `IGatewayAuthorizer`
 
 `IGatewayAuthorizer` is an optional check. Each gateway calls it before a start or a raise. If it throws,
@@ -134,7 +148,7 @@ composition root connects each flow on that seam. A Manager uses this face only.
 public interface IWorkflowUtility
 {
     Task<StartOutcome> StartAsync(string flowKey, string instanceId, string subject, object firstStep);
-    Task RaiseEventAsync(WorkflowEvent raise);
+    Task<RaiseOutcome> RaiseEventAsync(WorkflowEvent raise);
     Task<string[]> SubjectsForAsync(string instanceId);
     Task<string[]> InstancesForAsync(string flowKey, string subject);
 }
@@ -143,7 +157,7 @@ public interface IWorkflowUtility
 | Member | Use when |
 |---|---|
 | `StartAsync` | You start a flow. It seals `firstStep` with the per-instance key. It binds `subject` as the ambient. It returns `AlreadyExists` as data, with no exception. A duplicate start from a derived id is the usual case. The answer must go back through the proxy. |
-| `RaiseEventAsync` | You continue a parked flow with a business event. The flow resumes into the continuation that it sealed at wait time. The caller thus needs no knowledge of the flow. A `WorkflowEvent` names the flow, the instance, and the event. [`WorkflowEvent`](#workflowevent) describes its optional parts. |
+| `RaiseEventAsync` | You continue a parked flow with a business event. The flow resumes into the continuation that it sealed at wait time. The caller thus needs no knowledge of the flow. A `WorkflowEvent` names the flow, the instance, and the event. [`WorkflowEvent`](#workflowevent) describes its optional parts. It returns `Delivered` as data. `Delivered` is `false` when the runtime resumed nothing. The answer must go back through the proxy. |
 | `SubjectsForAsync` | You need the subjects that the index still maps to an instance. The main use is a must-retain carve-out in `OnRetaining`. It opens a blob sealed with the per-instance key. After the crypto-shred of the instance, it thus returns no subjects. |
 | `InstancesForAsync` | You need the instances of this flow that hold a subject. It is the reverse of `SubjectsForAsync`. |
 
