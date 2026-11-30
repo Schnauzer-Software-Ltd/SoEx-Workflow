@@ -314,8 +314,11 @@ raised. An event can also carry data. `InviteAccepted` with a `ConfirmedUser` is
 resumes into its continuation, and that step receives the data.
 
 Offboarding completes by itself after a fan-out. It has no continuation events. `Trigger` returns a
-`TriggerResult` in each case. It contains the derived instance id and `AlreadyStarted`. `AlreadyStarted`
-is true when a start finds an instance that already runs. The HTTP controller then returns 409.
+`TriggerResult` in each case. It contains the derived instance id, `AlreadyStarted` and
+`RaiseNotDelivered`. `AlreadyStarted` is true when a start finds an instance that already runs. The HTTP
+controller then returns 409. `RaiseNotDelivered` is true when a raise resumed nothing. The raise had no
+effect, and you can send it again. The HTTP controller then returns 503 with `Retry-After`. The Manager gets
+both values as data from the workflow utility. The proxy to the utility does not carry exceptions.
 
 The renewal flow shows a wait with more than one branch. In dunning, the flow waits for `payment-updated`
 and `cancel-requested` at the same time. Each branch has a separate sealed continuation. Both branches

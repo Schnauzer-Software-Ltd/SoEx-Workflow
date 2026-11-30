@@ -47,11 +47,14 @@ public sealed partial class MembershipManager(MembershipPolicy policy, InstanceI
     {
         WfSubSystem.IWorkflowUtility utility = Proxy.ForService<WfSubSystem.IWorkflowUtility>();
 
-        // A start reports whether it began a run or hit an id a run already owns; an event never starts, so it
-        // always reports "not a duplicate". Both carry the id back so the caller can echo/track it.
+        // A start reports whether it began a run or hit an id a run already owns; a raise reports whether the
+        // runtime resumed the waiting run (a raise that resumed nothing is safe to send again). Both arrive as
+        // data, because the utility's proxy does not carry exceptions. Both carry the id back so the caller can
+        // echo/track it.
         static TriggerResult Started(string id, WfSubSystem.StartOutcome outcome) =>
             new(id, outcome.AlreadyExists);
-        static TriggerResult Raised(string id) => new(id, AlreadyStarted: false);
+        static TriggerResult Raised(string id, WfSubSystem.RaiseOutcome outcome) =>
+            new(id, AlreadyStarted: false, RaiseNotDelivered: !outcome.Delivered);
 
         switch (trigger)
         {
@@ -68,8 +71,8 @@ public sealed partial class MembershipManager(MembershipPolicy policy, InstanceI
             {
                 string id = DeterministicInstanceId.Keyed(
                     instanceIdSecret.Value, "onboard", t.OrgId, t.Email, t.Attempt.ToString());
-                await utility.RaiseEventAsync(new WfSubSystem.WorkflowEvent("onboard", id, "account-verified"));
-                return Raised(id);
+                return Raised(id, await utility.RaiseEventAsync(
+                    new WfSubSystem.WorkflowEvent("onboard", id, "account-verified")));
             }
             case TriggerBase.InviteAccepted t:
             {
@@ -77,12 +80,11 @@ public sealed partial class MembershipManager(MembershipPolicy policy, InstanceI
                     instanceIdSecret.Value, "onboard", t.OrgId, t.Email, t.Attempt.ToString());
                 // Bare when nobody was named, data-carrying when someone was. Either way the flow resumes into
                 // the continuation IT declared — the acceptance only says who, never what happens next.
-                await utility.RaiseEventAsync(new WfSubSystem.WorkflowEvent("onboard", id, "invite-accepted")
-                {
-                    Data = t.ConfirmedUser is { Length: > 0 } confirmedUser ? new InviteAcceptance(confirmedUser) : null,
-                });
-
-                return Raised(id);
+                return Raised(id, await utility.RaiseEventAsync(
+                    new WfSubSystem.WorkflowEvent("onboard", id, "invite-accepted")
+                    {
+                        Data = t.ConfirmedUser is { Length: > 0 } confirmedUser ? new InviteAcceptance(confirmedUser) : null,
+                    }));
             }
             case TriggerBase.StartRenewal t:
             {
@@ -93,14 +95,14 @@ public sealed partial class MembershipManager(MembershipPolicy policy, InstanceI
             case TriggerBase.PaymentUpdated t:
             {
                 string id = DeterministicInstanceId.Keyed(instanceIdSecret.Value, "renew", t.SubscriberId);
-                await utility.RaiseEventAsync(new WfSubSystem.WorkflowEvent("renew", id, "payment-updated"));
-                return Raised(id);
+                return Raised(id, await utility.RaiseEventAsync(
+                    new WfSubSystem.WorkflowEvent("renew", id, "payment-updated")));
             }
             case TriggerBase.CancellationRequested t:
             {
                 string id = DeterministicInstanceId.Keyed(instanceIdSecret.Value, "renew", t.SubscriberId);
-                await utility.RaiseEventAsync(new WfSubSystem.WorkflowEvent("renew", id, "cancel-requested"));
-                return Raised(id);
+                return Raised(id, await utility.RaiseEventAsync(
+                    new WfSubSystem.WorkflowEvent("renew", id, "cancel-requested")));
             }
             case TriggerBase.StartOffboarding t:
             {

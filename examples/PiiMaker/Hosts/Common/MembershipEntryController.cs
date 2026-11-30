@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using PiiMaker.Manager.Membership.Interface;
 
@@ -35,6 +36,20 @@ public sealed class IMembershipManagerController : Controller
             {
                 error = $"already started — a run already owns instance '{result.InstanceId}'. "
                     + "Bump the attempt to start a new run for this identity.",
+                instanceId = result.InstanceId,
+            });
+        }
+
+        // A raise the runtime did not deliver had no effect and is safe to repeat, so it is a "try again
+        // shortly", not a fault: answer 503 with Retry-After. The manager learns it as data, because the
+        // workflow utility's proxy does not carry the exception.
+        if (result.RaiseNotDelivered)
+        {
+            Response.Headers.RetryAfter = "1";
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new
+            {
+                error = $"not delivered — instance '{result.InstanceId}' resumed nothing. "
+                    + "The event had no effect; send it again shortly.",
                 instanceId = result.InstanceId,
             });
         }
