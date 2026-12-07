@@ -47,7 +47,7 @@ public sealed class StatechartStep
     {
         ArgumentNullException.ThrowIfNull(machine);
         _machine = StatechartDurability.Require(machine);
-        _options = options ?? new StatechartOptions();
+        _options = RequireDistinctEvents(options ?? new StatechartOptions());
         _onError[machine] = StatechartDurability.OnErrorByInvoke(machine);
     }
 
@@ -73,7 +73,7 @@ public sealed class StatechartStep
         ArgumentNullException.ThrowIfNull(versions);
         ArgumentException.ThrowIfNullOrEmpty(current);
         _versions = StatechartDurability.Require(versions);
-        _options = options ?? new StatechartOptions();
+        _options = RequireDistinctEvents(options ?? new StatechartOptions());
 
         // Resolve the starting machine through the registry itself rather than taking a second reference to
         // it, so `current` is held to exactly the invariant every resumed snapshot is held to.
@@ -114,7 +114,14 @@ public sealed class StatechartStep
         new(JsonSerializer.Serialize(Identity(_machine), _snapshotJson))
         {
             Start = JsonSerializer.Serialize(input, _snapshotJson),
+            ChartFingerprint = FingerprintOf(_machine),
         };
+
+    // One fingerprint per machine version, computed once: a machine is an immutable value.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<IMachineLogic, string> _fingerprints = new();
+
+    private string FingerprintOf(IMachineLogic machine) =>
+        _fingerprints.GetOrAdd(machine, StatechartDurability.Fingerprint);
 
     // A snapshot that carries only which machine, and which version of it, the instance starts on. The version
     // is fixed here, at seed time, so a deploy between the seed and the first step does not change it.
@@ -153,6 +160,16 @@ public sealed class StatechartStep
         // snapshot carries. An unregistered version throws here, which parks the instance with its key
         // retained, so re-registering that version recovers it rather than losing it.
         IMachineLogic machine = _versions is null ? _machine : _versions.ParseSnapshot(snapshot).Machine;
+
+        // The chart that wrote this step must be the chart that resumes it. A chart changed in place (with no new
+        // version) would otherwise be applied to the instance silently, from a snapshot it did not write.
+        if (step.ChartFingerprint is { } written && written != FingerprintOf(machine))
+        {
+            throw new InvalidOperationException(
+                $"the '{machine.Id}' chart changed since this instance parked: the step was written by a chart with " +
+                "another fingerprint. Give the changed chart a new version and register both versions " +
+                "(MachineVersions), so each instance finishes on the chart it started on.");
+        }
 
         if (step.Start is { } start)
         {
@@ -418,12 +435,17 @@ public sealed class StatechartStep
         // Captured once for the whole wait: every branch resumes from the same parked context, so reading it
         // out per branch would do identical work N times.
         string? captured = Capture(machine, state);
+        string fingerprint = FingerprintOf(run.Machine);
         IReadOnlyDictionary<string, long> deadlines = Deadlines(timers, carried);
 
+        // Only the resumable events the current state can take. A wait that listed every name would, on Restate,
+        // resume at once on the already-resolved promise of an event raised earlier (a promise is write-once for
+        // each name), the machine would ignore it, and the flow would park and resume again without end. It also
+        // means a raise of an event the state cannot take yet waits for a state that can.
         List<EventBranch> branches =
         [
-            .. _options.ResumableEvents.Select(name =>
-                new EventBranch(name, Persist(PersistedJson(persisted), name, deadlines, captured))),
+            .. StatechartDurability.Accepted(run.Machine, state, _options.ResumableEvents).Select(name =>
+                new EventBranch(name, Persist(PersistedJson(persisted), name, deadlines, captured, fingerprint))),
         ];
 
         // Nothing can move the machine on: no event it accepts from outside and no timer of its own. That is
@@ -431,8 +453,9 @@ public sealed class StatechartStep
         if (branches.Count == 0 && timers.Length == 0)
         {
             throw new InvalidOperationException(
-                "the machine is still active but nothing can advance it: it has no pending timer and the binding " +
-                $"declares no resumable events (see {nameof(StatechartOptions)}.{nameof(StatechartOptions.ResumableEvents)})");
+                "the machine is still active but nothing can advance it: it has no pending timer and its current state " +
+                "takes none of the resumable events the binding declares " +
+                $"(see {nameof(StatechartOptions)}.{nameof(StatechartOptions.ResumableEvents)})");
         }
 
         if (Soonest(timers, deadlines) is not ({ } due, { } timerId))
@@ -450,9 +473,9 @@ public sealed class StatechartStep
         // declare a resumable event if you would rather the timer were the only thing that can fire.
         TimeSpan remaining = due - _options.Now();
         return new WorkflowAction.WaitForEvent(
-            branches.Count > 0 ? branches : [new EventBranch(TimerEventName(timerId), Persist(PersistedJson(persisted), TimerEventName(timerId), deadlines, captured))],
+            branches.Count > 0 ? branches : [new EventBranch(TimerEventName(timerId), Persist(PersistedJson(persisted), TimerEventName(timerId), deadlines, captured, fingerprint))],
             remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
-            OnTimeout: Persist(PersistedJson(persisted), TimerEventName(timerId), deadlines, captured));
+            OnTimeout: Persist(PersistedJson(persisted), TimerEventName(timerId), deadlines, captured, fingerprint));
     }
 
     // A done machine's output as JSON, or null when it produced none. Null stays null rather than becoming
@@ -591,7 +614,23 @@ public sealed class StatechartStep
     private string? Capture(IMachineLogic machine, ISnapshot state) =>
         _options.CaptureContext is { } capture ? capture(ContextOf(machine, state)) : null;
 
+    // A wait cannot name one event twice, so a duplicate is refused when the step is built, not at the first wait.
+    private static StatechartOptions RequireDistinctEvents(StatechartOptions options)
+    {
+        string[] duplicates = [.. options.ResumableEvents.GroupBy(n => n, StringComparer.Ordinal)
+            .Where(g => g.Count() > 1).Select(g => g.Key)];
+        if (duplicates.Length > 0)
+        {
+            throw new ArgumentException(
+                $"{nameof(StatechartOptions)}.{nameof(StatechartOptions.ResumableEvents)} names an event more than once: " +
+                string.Join(", ", duplicates), nameof(options));
+        }
+
+        return options;
+    }
+
     private static MachineStep Persist(
-        string snapshot, string eventName, IReadOnlyDictionary<string, long> deadlines, string? contextData) =>
-        new(snapshot, eventName, deadlines, contextData);
+        string snapshot, string eventName, IReadOnlyDictionary<string, long> deadlines, string? contextData,
+        string fingerprint) =>
+        new(snapshot, eventName, deadlines, contextData) { ChartFingerprint = fingerprint };
 }

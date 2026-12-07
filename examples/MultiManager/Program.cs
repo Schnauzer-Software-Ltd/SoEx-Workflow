@@ -70,8 +70,8 @@ internal class Program
         string requestId = await utility.RequestEraseAsync(subject);
         Console.WriteLine($"Admitted erasure request '{requestId}'. Pending: {pending.Pending().Count}. Nothing shredded yet.");
 
-        long drained = await utility.DrainEraseRequestsAsync();
-        Console.WriteLine($"Drained {drained} request(s) — the synchronous, per-manager shred ran.");
+        var drain = await utility.DrainEraseRequestsAsync();
+        Console.WriteLine($"Drained {drain.Processed} request(s), {drain.Failed} instance(s) failed — the synchronous, per-manager shred ran.");
         Console.WriteLine();
 
         // Each manager retained ONLY its own instance, and both keys are now shredded.

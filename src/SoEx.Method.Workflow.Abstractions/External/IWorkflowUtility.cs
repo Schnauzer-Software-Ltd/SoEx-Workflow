@@ -22,24 +22,31 @@ public interface IWorkflowUtility
     Task<string> RequestEraseAsync(string subject);
 
     /// <summary>One pass: drains admitted erasure requests, driving each instance to crypto-shred through its
-    /// owning manager's termination, then marking it drained. Returns the number drained. Schedule it like the
-    /// other passes, within your statutory deadline. Requires an <c>IPendingErasureRequests</c> store; throws if
-    /// none is wired.</summary>
-    Task<long> DrainEraseRequestsAsync();
+    /// owning manager's termination. A request is marked drained only when every instance in it reached a final
+    /// state (shredded, held for retention, or left to complete naturally and recorded for deadline review). A
+    /// request with an instance that failed or whose owner could not be resolved stays pending, and the next pass
+    /// tries it again. <see cref="MaintenanceOutcome.Processed"/> is the number of requests drained;
+    /// <see cref="MaintenanceOutcome.Failed"/> the number of instances that failed. Schedule it like the other
+    /// passes, within your statutory deadline. Requires an <c>IPendingErasureRequests</c> store; throws if none is
+    /// wired.</summary>
+    Task<MaintenanceOutcome> DrainEraseRequestsAsync();
 
     /// <summary>The request-independent backstop, one pass: force-terminates instances abandoned before their
     /// termination hook ran (older than <paramref name="olderThanSeconds"/>). The utility owns the sweep logic;
-    /// the host owns the cadence (calls this on a timer). Returns the number of aged instances driven.
+    /// the host owns the cadence (calls this on a timer). <see cref="MaintenanceOutcome.Processed"/> is the number of
+    /// aged instances driven (including the failed ones).
     /// <paramref name="olderThanSeconds"/> must exceed the longest legitimate flow so live work is untouched.</summary>
-    Task<long> SweepAbandonedAsync(long olderThanSeconds);
+    Task<MaintenanceOutcome> SweepAbandonedAsync(long olderThanSeconds);
 
     /// <summary>One pass: re-drives every retention hold — an audited retry of its termination extraction.
     /// Parked step failures are skipped: they cannot be resumed, and keep their keys until a deliberate
-    /// termination. Returns the number that re-drove to a clean termination this pass. The host owns the cadence.</summary>
-    Task<long> ReDriveHeldAsync();
+    /// termination. <see cref="MaintenanceOutcome.Processed"/> is the number that re-drove to a clean termination
+    /// this pass. The host owns the cadence.</summary>
+    Task<MaintenanceOutcome> ReDriveHeldAsync();
 
     /// <summary>One pass: re-evaluates open erasure requests against the statutory clock, force-terminating
     /// instances left to complete naturally that are now within <paramref name="escalateWithinSeconds"/> of
-    /// their deadline. Returns the number force-terminated. The host owns the cadence.</summary>
-    Task<long> ReviewDeadlinesAsync(long escalateWithinSeconds);
+    /// their deadline. <see cref="MaintenanceOutcome.Processed"/> is the number force-terminated. The host owns the
+    /// cadence.</summary>
+    Task<MaintenanceOutcome> ReviewDeadlinesAsync(long escalateWithinSeconds);
 }

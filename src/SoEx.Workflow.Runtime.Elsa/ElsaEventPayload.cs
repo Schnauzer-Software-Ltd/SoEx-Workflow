@@ -34,4 +34,24 @@ public static class ElsaEventPayload
         // resume into, which is the same refusal every other adapter makes.
         return new ElsaResume(payload, []);
     }
+
+    /// <summary>The metadata key of a <c>__timer</c> bookmark that holds the sealed event data to hand back.</summary>
+    public const string TimerEventDataKey = "eventData";
+
+    /// <summary>
+    /// Resolves what a due <c>__timer</c> bookmark should resume with: the sealed step in its <c>onTimeout</c>,
+    /// and, for a <see cref="WorkflowAction.Delay"/>, the sealed event data that the delayed step received. A
+    /// timer resumer passes both, as <see cref="WorkflowDriverActivity.PayloadInput"/> and
+    /// <see cref="WorkflowDriverActivity.EventDataInput"/>.
+    /// </summary>
+    public static ElsaResume ResolveTimer(Bookmark timer)
+    {
+        ArgumentNullException.ThrowIfNull(timer);
+        IDictionary<string, string>? md = timer.Metadata;
+        byte[] step = md is not null && md.TryGetValue("onTimeout", out string? s) && !string.IsNullOrEmpty(s)
+            ? Convert.FromBase64String(s) : [];
+        byte[] data = md is not null && md.TryGetValue(TimerEventDataKey, out string? d) && !string.IsNullOrEmpty(d)
+            ? Convert.FromBase64String(d) : [];
+        return new ElsaResume(step, data);
+    }
 }

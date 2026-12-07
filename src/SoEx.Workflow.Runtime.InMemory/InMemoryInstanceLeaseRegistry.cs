@@ -15,5 +15,8 @@ public sealed class InMemoryInstanceLeaseRegistry : IInstanceLeaseRegistry
 
     public void Forget(string instanceId) => _leases.TryRemove(instanceId, out _);
 
+    public void ForgetIfUnchanged(InstanceLease expected) =>
+        _leases.TryRemove(new KeyValuePair<string, InstanceLease>(expected.InstanceId, expected));
+
     public IReadOnlyCollection<InstanceLease> Leases() => [.. _leases.Values];
 }

@@ -87,12 +87,8 @@ public sealed class ElsaTestWorkflowHost
 
                 await advanceGate.Task;   // the durable timer fires when the test advances time
                 target = timer;
-                // A timer resume carries no event data — nobody raised anything.
-                resume = new ElsaResume(
-                    timer.Metadata is { } md && md.TryGetValue("onTimeout", out string? onTimeout) && !string.IsNullOrEmpty(onTimeout)
-                        ? Convert.FromBase64String(onTimeout)
-                        : [],
-                    []);
+                // A wait timeout carries no event data. A Delay carries the data of the step it re-runs.
+                resume = ElsaEventPayload.ResolveTimer(timer);
             }
 
             result = await runner.RunAsync(workflow, result.WorkflowState, new RunWorkflowOptions

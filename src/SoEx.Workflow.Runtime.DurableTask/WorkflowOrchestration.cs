@@ -8,7 +8,9 @@ namespace SoEx.Workflow.Runtime.DurableTask;
 /// key (InstanceId, DtoType, Sequence) stays unique for the instance's whole life. A first start passes
 /// <c>StartSequence = 0</c>.
 /// </summary>
-public sealed record PortableSeed(byte[] Seed, long StartSequence = 0);
+/// <para><see cref="Policy"/> is the step policy of the binding that started the instance (null = the default).
+/// It rides in the input so that every replay, and every continue-as-new generation, reads the same policy.</para>
+public sealed record PortableSeed(byte[] Seed, long StartSequence = 0, StepPolicy? Policy = null);
 
 /// <summary>
 /// The wire format the gateway raises to the portable flow: the sealed step bytes plus an optional
@@ -31,12 +33,13 @@ public sealed record RaisedEvent(string? RaiseId, byte[] Payload);
 public sealed class WorkflowOrchestration : TaskOrchestrator<PortableSeed, byte[]>
 {
     // The cross-runtime step-failure policy mapped onto Durable Task's activity retry: bounded exponential
-    // backoff (was zero retries — a single transient blip faulted the orchestration). Static/deterministic, so
-    // it is replay-safe. When the attempts are spent the activity call throws and the catch parks the instance.
-    private static readonly TaskOptions StepOptions = DurableTaskStepOptions.From(WorkflowStepOptions.Default);
-
+    // backoff. It comes from the instance's input (the binding's policy, or the default), so it is the same on
+    // every replay. When the attempts are spent the activity call throws and the catch parks the instance.
     public override async Task<byte[]> RunAsync(TaskOrchestrationContext context, PortableSeed input)
     {
+        WorkflowStepOptions policy = input.Policy?.ToOptions() ?? WorkflowStepOptions.Default;
+        TaskOptions StepOptions = DurableTaskStepOptions.From(policy);
+        long? timeoutTicks = policy.StepTimeout?.Ticks;
         byte[] current = input.Seed;
         long sequence = input.StartSequence;
         // Raise-time event data waiting to be handed to the next step activity. It belongs to exactly one
@@ -62,7 +65,8 @@ public sealed class WorkflowOrchestration : TaskOrchestrator<PortableSeed, byte[
             {
                 long step = sequence++;
                 WorkflowActionDto action = await context.CallActivityAsync<WorkflowActionDto>(
-                    nameof(StepActivity), new StepInput(current, context.InstanceId, step, eventData), StepOptions);
+                    nameof(StepActivity), new StepInput(current, context.InstanceId, step, eventData, timeoutTicks), StepOptions);
+                byte[] dispatchedData = eventData;
                 eventData = [];
 
                 switch (action.Kind)
@@ -81,10 +85,13 @@ public sealed class WorkflowOrchestration : TaskOrchestrator<PortableSeed, byte[
 
                     case "delay":
                         await context.CreateTimer(TimeSpan.FromTicks(action.TimeoutTicks), CancellationToken.None);
+                        // A Delay re-runs the same continuation after the timer, so it gets the same raise-time data again: the data
+                        // belongs to that one continuation, not to one attempt at it.
+                        eventData = dispatchedData;
                         break;
 
                     case "loop":
-                        context.ContinueAsNew(new PortableSeed(action.Payload, sequence), preserveUnprocessedEvents: false);
+                        context.ContinueAsNew(new PortableSeed(action.Payload, sequence, input.Policy), preserveUnprocessedEvents: false);
                         return [];
 
                     default:
@@ -100,7 +107,7 @@ public sealed class WorkflowOrchestration : TaskOrchestrator<PortableSeed, byte[
             // generation keeps its key; a Complete already shredded, so the quarantine no-ops. Runs off the replay
             // path. The message is re-scrubbed against the subject index before it reaches the held log.
             await context.CallActivityAsync<bool>(nameof(QuarantineActivity),
-                new QuarantineInput(context.InstanceId, sequence, WorkflowStepOptions.Default.EffectiveMaxAttempts, ex.Message));
+                new QuarantineInput(context.InstanceId, sequence, policy.EffectiveMaxAttempts, ex.Message));
             throw;
         }
     }

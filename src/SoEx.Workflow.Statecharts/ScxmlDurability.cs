@@ -30,7 +30,7 @@ public static class ScxmlDurability
     /// <summary>Every datamodel-dependent construct SCXML has: each one reads or writes the JS engine.</summary>
     private static readonly string[] Elements = ["datamodel", "data", "assign", "script", "log", "if", "elseif", "foreach"];
 
-    private static readonly string[] Attributes = ["cond", "expr", "eventexpr", "targetexpr", "srcexpr", "typeexpr", "delayexpr", "idlocation", "location", "array", "item", "index"];
+    private static readonly string[] Attributes = ["cond", "expr", "eventexpr", "targetexpr", "srcexpr", "typeexpr", "delayexpr", "idlocation", "location", "namelist", "array", "item", "index"];
 
     /// <summary>
     /// Returns <paramref name="xml"/> when the chart routes only on event names, and throws naming everything

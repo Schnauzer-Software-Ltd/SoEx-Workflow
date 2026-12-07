@@ -13,4 +13,7 @@ namespace PiiMaker.Manager.Membership.Interface;
 /// <param name="AlreadyStarted"><c>true</c> when a start found a run that already owns the id.</param>
 /// <param name="RaiseNotDelivered"><c>true</c> when a raise reached the runtime but resumed nothing (the Elsa
 /// bookmark store can lag a park). The raise had no effect; fire the same trigger again shortly.</param>
-public sealed record TriggerResult(string InstanceId, bool AlreadyStarted, bool RaiseNotDelivered = false);
+/// <param name="InstanceNotFound"><c>true</c> when no instance runs under the id: it never started, it finished,
+/// or it was erased. The raise had no effect, and sending it again does not help.</param>
+public sealed record TriggerResult(
+    string InstanceId, bool AlreadyStarted, bool RaiseNotDelivered = false, bool InstanceNotFound = false);

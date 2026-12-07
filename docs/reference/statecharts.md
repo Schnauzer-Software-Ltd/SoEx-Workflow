@@ -17,7 +17,7 @@ the options. Create it one time, at start, and share it.
 |---|---|
 | `StatechartStep(IMachineLogic machine, StatechartOptions? options = null)` | Binds one machine. Runs [the load-time check](#statechartdurability) on the machine. Throws `InvalidOperationException` if the machine fails the check. |
 | `StatechartStep(MachineVersions versions, string current, StatechartOptions? options = null)` | Binds a registry of the versions of one chart. New instances start on `current`. Runs the load-time check on each version. |
-| `MachineStep Seed(object? input = null)` | Makes the seed step for a new instance. It records only the machine id, the version of the machine, and `input` as JSON. The machine starts on the first `AdvanceAsync`. |
+| `MachineStep Seed(object? input = null)` | Makes the seed step for a new instance. It records only the machine id, the version of the machine, a fingerprint of the chart, and `input` as JSON. The machine starts on the first `AdvanceAsync`. Each later step carries the fingerprint too. A resume on a chart with another fingerprint throws `InvalidOperationException`. |
 | `Task<WorkflowAction> AdvanceAsync(MachineStep step, MachineEventData? data = null, object? services = null, CancellationToken cancellationToken = default)` | Runs one step and returns one `WorkflowAction`. On a seed step, it starts the machine. On a later step, it restores the snapshot and gives the machine the event of the step. It then runs the machine until the machine waits or finishes. Each call and action that you register with a services type gets `services`. |
 
 A step runs these items, in this order, until the machine waits or finishes:
@@ -51,9 +51,9 @@ snapshot of the step.
 
 | Property | Default | Meaning |
 |---|---|---|
-| `ResumableEvents` | empty | The event names that a caller can raise at a parked machine. Each name becomes a wait branch, in this order. The journal keeps each name in clear text. |
+| `ResumableEvents` | empty | The event names that a caller can raise at a parked machine. A wait has a branch, in this order, for each name that the current state or a parent state takes, and for each name that no state takes (a timer guard). The journal keeps each name in clear text. A name given two times is refused when the step is built. |
 | `ContextConverter` | null | Reads the context back after the snapshot crosses the journal. Each machine must have one. If it is null, the first step after a park fails. Use `StatechartOptions.JsonContext<T>()`. A chart from JSON uses `JsonContext<JsonElement>()`. |
-| `InputConverter` | primitives unwrap | Reads the JSON of the seed input back before the machine starts. A JSON string, number, bool, or null becomes the CLR value. An object or an array stays a `JsonElement`. |
+| `InputConverter` | primitives unwrap | Reads the JSON of the seed input back before the machine starts. A JSON string, bool, or null becomes the CLR value. A whole number becomes a `long`, and a number with a fraction a `double`. An object or an array stays a `JsonElement`. |
 | `EventDataConverter` | primitives unwrap | Reads the JSON of `MachineEventData.Data` into the payload of the event. It has the same default as `InputConverter`. |
 | `RunAction` | `effect => effect.Exec()` | Runs each `ActionEffect`. Replace it to wrap the call, for example for logging. A replacement must call `Exec` before it returns. |
 | `MaxTransitionsPerStep` | 1000 | The maximum number of transitions in one step. If a machine takes more transitions before a wait, the step throws. |

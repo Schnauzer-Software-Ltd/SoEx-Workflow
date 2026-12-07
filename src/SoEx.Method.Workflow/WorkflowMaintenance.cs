@@ -65,13 +65,13 @@ public static class WorkflowMaintenance
         var passes = new List<MaintenancePass>
         {
             new("drain", options.Drain, options.DrainInterval,
-                _ => utility.DrainEraseRequestsAsync()),
+                async _ => Result(await utility.DrainEraseRequestsAsync())),
             new("sweep", options.Sweep, options.SweepInterval,
-                _ => utility.SweepAbandonedAsync((long)options.SweepOlderThan.TotalSeconds)),
+                async _ => Result(await utility.SweepAbandonedAsync((long)options.SweepOlderThan.TotalSeconds))),
             new("held-redrive", options.ReDriveHeld, options.HeldReDriveInterval,
-                _ => utility.ReDriveHeldAsync()),
+                async _ => Result(await utility.ReDriveHeldAsync())),
             new("deadline-review", options.ReviewDeadlines, options.DeadlineReviewInterval,
-                _ => utility.ReviewDeadlinesAsync((long)options.EscalateWithin.TotalSeconds)),
+                async _ => Result(await utility.ReviewDeadlinesAsync((long)options.EscalateWithin.TotalSeconds))),
         };
 
         // Forward each pass' outcome to the host's observability hooks: a drain/sweep/re-drive/review that
@@ -79,4 +79,6 @@ public static class WorkflowMaintenance
         // deadlines breach. Default hooks are null so a consumer that wants the old fire-and-forget still gets it.
         return new WorkflowMaintenanceLoop(time).RunAsync(passes, onPass, onError, cancellation);
     }
+
+    private static MaintenancePassResult Result(External.MaintenanceOutcome outcome) => new(outcome.Failed);
 }

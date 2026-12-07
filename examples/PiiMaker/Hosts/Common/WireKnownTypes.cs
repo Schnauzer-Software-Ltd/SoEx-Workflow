@@ -14,7 +14,9 @@ namespace PiiMaker.Hosting;
 /// <see cref="WorkflowAction"/> variants (<see cref="WorkflowKnownTypes.Framework"/>);</item>
 /// <item>the step commands — each is a closed hierarchy, and the portable flow carries them in
 /// <see cref="WorkflowAction"/>'s <c>object</c> members;</item>
-/// <item>the trigger cases, which cross the manager's own binding as a <see cref="TriggerBase"/>.</item>
+/// <item>the trigger cases, which cross the manager's own binding as a <see cref="TriggerBase"/>;</item>
+/// <item>the native step result, <see cref="StepReceipt"/>: the governed step checks a native result for
+/// subjects before the runtime journals it, and it writes the result as an <c>object</c> to do so.</item>
 /// </list>
 /// Every host taking part in a flow declares the same list.
 /// </summary>
@@ -26,6 +28,7 @@ public static class WireKnownTypes
         .. Variants<RenewCommand>(),
         .. Variants<OffboardCommand>(),
         .. Variants<TriggerBase>(),
+        typeof(StepReceipt),
     ]);
 
     // Read off the hierarchy rather than listed by hand, so a new case is covered the day it is declared.

@@ -24,16 +24,21 @@ Each pass has a one-pass call on two surfaces:
 - `ErasureCoordinator` (`SoEx.Workflow`) is the core type. Its calls take a `resolve` function and return
   a report.
 - The external face of the workflow utility (`SoEx.Method.Workflow.External.IWorkflowUtility`) wraps the
-  coordinator. Its calls take the ages in seconds and return a count. The built-in runner and a dedicated
-  scheduler call this surface.
+  coordinator. Its calls take the ages in seconds and return a `MaintenanceOutcome(Processed, Failed)`.
+  The built-in runner and a dedicated scheduler call this surface.
 
-Each utility call returns a different count:
+`Failed` is the number of instances that the pass could not drive, for example because a store did not
+answer or the host of a Manager was down. Each such instance keeps its key, and the next pass tries it
+again. The pass still does its work on the other instances. Alert on a `Failed` count that stays above
+zero. `Processed` is different for each call:
 
-- `DrainEraseRequestsAsync` returns the number of requests that it drained.
-- `SweepAbandonedAsync` returns the number of expired instances that it found. This number includes the
-  instances that went to held state and the instances that it could not resolve.
-- `ReDriveHeldAsync` returns the number of held instances that completed a clean termination.
-- `ReviewDeadlinesAsync` returns the number of instances that it force-terminated.
+- `DrainEraseRequestsAsync`: the number of requests that it drained. A request with a failed or unresolved
+  instance stays pending for the next drain.
+- `SweepAbandonedAsync`: the number of expired instances that it found. This number includes the
+  instances that went to held state, the instances that failed, and the instances that it could not
+  resolve.
+- `ReDriveHeldAsync`: the number of held instances that completed a clean termination.
+- `ReviewDeadlinesAsync`: the number of instances that it force-terminated.
 
 | Pass | Closes | `ErasureCoordinator` call | Utility call |
 |---|---|---|---|
@@ -71,6 +76,12 @@ await new ErasureSweepLoop(coordinator, olderThan: TimeSpan.FromDays(1), resolve
 > lease, `olderThan` is only an age threshold. The sweep does not check if the instance is alive. If an
 > unleased flow runs longer than `olderThan`, the sweep terminates it as an abandoned instance.
 
+The sweep also ends a parked instance. A failed step does not renew the lease, so a parked instance keeps
+the lease of the last step that completed. When that lease ends, the sweep terminates the instance and
+shreds its key. To keep a parked instance longer for an investigation, set `InstanceLeaseOptions.Idle`
+longer than the time that the investigation needs. See
+[Recover a held instance](operate-in-production.md#recover-a-held-instance).
+
 The sweep needs an `IEnumerableInstanceKeyStore`. The bundled in-memory, OpenBao, and RavenDB key stores
 all implement it. The sweep can run only on a key store that can enumerate its keys.
 
@@ -88,6 +99,12 @@ its key for the same long time.
 
    The step workers and the sweep must share it. Use the `Leases` face of `ErasureStores` or
    `RavenErasureStores`. For a single process, you can use `InMemoryInstanceLeaseRegistry`.
+
+   > [!CAUTION]
+   > `InMemoryInstanceLeaseRegistry` loses all leases when the process stops. After a restart, an
+   > instance has no lease until its next step completes. The sweep then uses `olderThan` for it. A
+   > flow that waits for longer than `olderThan` can thus be terminated while it is alive. With durable
+   > runtimes or long waits, use a durable registry.
 2. Give the registry to each `GovernedStep`, with the `InstanceLeaseOptions` of that binding.
 3. Give the registry to each `GovernedTermination`.
 
@@ -132,7 +149,9 @@ These rules apply:
   `olderThan`. An instance that started before you wired leases also uses `olderThan` until its next
   step completes.
 - The sweep removes a lease that has no key. This occurs when a step completes while the framework
-  terminates its instance. `SweepReport.LeasesPruned` gives the count.
+  terminates its instance. `SweepReport.LeasesPruned` gives the count. The sweep removes a lease only if it
+  did not change during the pass, so a new instance that starts with the same id keeps its lease. A
+  custom `IInstanceLeaseRegistry` should override `ForgetIfUnchanged` with an atomic compare and delete.
 
 ## Right-to-erasure: admit and drain
 

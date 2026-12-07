@@ -157,7 +157,7 @@ If `PIIMAKER_SUBJECTINDEX` and `PIIMAKER_MAINTENANCE_STORE` have the same durabl
 store holds the subject index and the maintenance state:
 
 - For `efcore`, this store is the SQLite file in `PIIMAKER_ERASURE_SQLITE` (default
-  `/tmp/piimaker-erasure.db`). The host then ignores `PIIMAKER_SUBJECTINDEX_SQLITE` and
+  `piimaker-erasure.db` in the temporary folder, `$TMPDIR` or `/tmp`). The host then ignores `PIIMAKER_SUBJECTINDEX_SQLITE` and
   `PIIMAKER_MAINTENANCE_SQLITE`.
 - For `ravendb`, this store is the database in `PIIMAKER_ERASURE_DATABASE` (default `PiiMakerErasure`).
 
@@ -315,12 +315,21 @@ If a wait names several events, the flow resumes into the continuation of the br
 raised. An event can also carry data. `InviteAccepted` with a `ConfirmedUser` is an example. The flow still
 resumes into its continuation, and that step receives the data.
 
+A raise that arrives before the flow waits for it is not refused on every runtime. InProc, Durable Task,
+Temporal, Restate and Zeebe keep it, and the flow takes it when it gets to that wait. Elsa refuses it. Thus
+an `InviteAccepted` sent before the invite exists can complete the onboarding on most runtimes. The example
+does not check that the invite exists. A real Manager that must refuse an early acceptance checks this in
+the step that handles the acceptance. The [runtime matrix](../docs/reference/runtime-matrix.md) gives the
+behaviour of each runtime.
+
 Offboarding completes by itself after a fan-out. It has no continuation events. `Trigger` returns a
 `TriggerResult` in each case. It contains the derived instance id, `AlreadyStarted` and
 `RaiseNotDelivered`. `AlreadyStarted` is true when a start finds an instance that already runs. The HTTP
 controller then returns 409. `RaiseNotDelivered` is true when a raise resumed nothing. The raise had no
-effect, and you can send it again. The HTTP controller then returns 503 with `Retry-After`. The Manager gets
-both values as data from the workflow utility. The proxy to the utility does not carry exceptions.
+effect, and you can send it again. The HTTP controller then returns 503 with `Retry-After`.
+`InstanceNotFound` is true when no instance runs under the id: it never started, it finished, or it was
+erased. The HTTP controller then returns 404. The Manager gets these values as data from the workflow
+utility. The proxy to the utility does not carry exceptions.
 
 The renewal flow shows a wait with more than one branch. In dunning, the flow waits for `payment-updated`
 and `cancel-requested` at the same time. Each branch has a separate sealed continuation. Both branches

@@ -17,7 +17,8 @@ public sealed class DurableTaskWorkflowGateway(
     string orchestrationName = DurableTaskWorkflowHost.OrchestrationName,
     Func<byte[], object>? startInput = null,
     IGatewayAuthorizer? authorizer = null,
-    GatewaySealGuard? guard = null) : IWorkflowGateway
+    GatewaySealGuard? guard = null,
+    WorkflowStepOptions? stepOptions = null) : IWorkflowGateway
 {
     public async Task StartAsync(string instanceId, byte[] sealedSeed)
     {
@@ -40,7 +41,7 @@ public sealed class DurableTaskWorkflowGateway(
 
         await client.ScheduleNewOrchestrationInstanceAsync(
             orchestrationName,
-            startInput?.Invoke(sealedSeed) ?? new PortableSeed(sealedSeed),
+            startInput?.Invoke(sealedSeed) ?? new PortableSeed(sealedSeed, 0, StepPolicy.From(stepOptions)),
             new StartOrchestrationOptions(instanceId));
     }
 

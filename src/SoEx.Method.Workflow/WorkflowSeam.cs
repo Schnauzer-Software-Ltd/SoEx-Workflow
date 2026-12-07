@@ -18,17 +18,24 @@ public sealed class WorkflowSeam
     /// <summary>One flow's wiring: how to start/raise events on it and how to seal its steps.
     /// <paramref name="Erasure"/> resolves the erasure contract of the Manager that owns the flow, when the host
     /// declared one with <see cref="Connect{TErasure}"/>; <c>null</c> when it did not.</summary>
+    /// <paramref name="MaxRemainingDuration"/> is the longest an instance of the flow can still run; an erasure
+    /// request lets an instance that ends before its statutory deadline complete naturally. <c>null</c> = unbounded
+    /// (the erasure always terminates it).</summary>
     public sealed record FlowSeam(
-        IWorkflowGateway Gateway, WorkflowSealer Sealer, IMessageSerializer Serializer, Func<IErasureEvent>? Erasure = null);
+        IWorkflowGateway Gateway, WorkflowSealer Sealer, IMessageSerializer Serializer, Func<IErasureEvent>? Erasure = null,
+        TimeSpan? MaxRemainingDuration = null);
 
     private readonly Dictionary<string, FlowSeam> _flows = new(StringComparer.Ordinal);
 
     /// <summary>Wires (or rewires) one flow with no declared erasure contract. The utility then reaches the one
     /// <see cref="IErasureEvent"/> client of its container for every instance — the default of one utility per
-    /// Manager. Called by the host at startup, before any start/raise is served.</summary>
+    /// Manager. Called by the host at startup, before any start/raise is served. <paramref name="maxRemainingDuration"/>:
+    /// see <see cref="FlowSeam"/>.</summary>
     /// <exception cref="InvalidOperationException">Another flow on this seam declares an erasure contract.</exception>
-    public void Connect(string flowKey, IWorkflowGateway gateway, WorkflowSealer sealer, IMessageSerializer serializer) =>
-        Wire(flowKey, new FlowSeam(gateway, sealer, serializer));
+    public void Connect(
+        string flowKey, IWorkflowGateway gateway, WorkflowSealer sealer, IMessageSerializer serializer,
+        TimeSpan? maxRemainingDuration = null) =>
+        Wire(flowKey, new FlowSeam(gateway, sealer, serializer, MaxRemainingDuration: maxRemainingDuration));
 
     /// <summary>
     /// Wires (or rewires) one flow and declares the erasure contract of the Manager that owns it. The utility
@@ -39,9 +46,11 @@ public sealed class WorkflowSeam
     /// </summary>
     /// <exception cref="InvalidOperationException">Another flow on this seam declares no erasure contract. Either
     /// every flow declares one or none does: a flow without one leaves the owner of its instances unknown.</exception>
-    public void Connect<TErasure>(string flowKey, IWorkflowGateway gateway, WorkflowSealer sealer, IMessageSerializer serializer)
+    public void Connect<TErasure>(
+        string flowKey, IWorkflowGateway gateway, WorkflowSealer sealer, IMessageSerializer serializer,
+        TimeSpan? maxRemainingDuration = null)
         where TErasure : class, IErasureEvent =>
-        Wire(flowKey, new FlowSeam(gateway, sealer, serializer, static () => SoEx.Proxy.ForService<TErasure>()));
+        Wire(flowKey, new FlowSeam(gateway, sealer, serializer, static () => SoEx.Proxy.ForService<TErasure>(), maxRemainingDuration));
 
     /// <summary>The wiring for a flow, or a clear failure if this host did not wire it (e.g. a native-only flow
     /// on a portable runtime).</summary>
@@ -57,6 +66,11 @@ public sealed class WorkflowSeam
     /// <see cref="DeclaresErasure"/>.</summary>
     internal IErasureEvent? ErasureFor(string instanceId) =>
         _flows.TryGetValue(ErasureRouting.PrefixOf(instanceId), out FlowSeam? flow) ? flow.Erasure?.Invoke() : null;
+
+    /// <summary>The <see cref="FlowSeam.MaxRemainingDuration"/> of the flow that owns <paramref name="instanceId"/>,
+    /// by its prefix; <c>null</c> when no wired flow has that prefix.</summary>
+    internal TimeSpan? MaxRemainingFor(string instanceId) =>
+        _flows.TryGetValue(ErasureRouting.PrefixOf(instanceId), out FlowSeam? flow) ? flow.MaxRemainingDuration : null;
 
     // The guard: either every flow declares its erasure contract or none does. A mix would leave the instances of
     // an undeclared flow with no owner, or send them to whichever contract the container happens to hold.

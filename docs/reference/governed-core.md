@@ -22,7 +22,11 @@ operations:
 - It indexes the subject.
 - If you wire an idempotency store, it applies each step effect one time for each
   `(InstanceId, DtoType, Sequence)` triple. An at-least-once redelivery thus causes one effect.
-- If you wire a lease registry, it renews the lease of the instance after the step completes.
+- If you wire a lease registry, it renews the lease of the instance after the step completes. If the
+  renewal fails, the step result stands: the step ran, and a retry would run its effect again. The
+  framework reports the failure to `onFailure` (stage `lease-renew`) and to the
+  `soex.workflow.erasure.failures` metric. The instance keeps its earlier lease until the next step
+  renews it, so the sweep can end a long wait early. Alert on the metric.
 
 ```csharp
 public GovernedStep<I>(
@@ -38,14 +42,15 @@ public GovernedStep<I>(
     IErasureTombstone? tombstone = null,
     IInstanceLeaseRegistry? leases = null,
     InstanceLeaseOptions? leaseOptions = null,
-    TimeProvider? time = null) where I : class;
+    TimeProvider? time = null,
+    Action<ErasureFailure>? onFailure = null) where I : class;
 ```
 
 | Member | Description |
 |---|---|
 | `Task<TResult> ExecuteAsync<TResult>(StepContext ctx, object stepDto, byte[]? sealedEventData = null)` | Dispatches one governed step. Returns the typed result `TResult` of the component. A non-generic overload returns `Task<object?>`. A native flow gives the sealed event data here after it receives an event. The second parameter of the step operation receives that data. |
 | `byte[] SealStep(string instanceId, object stepDto, byte[]? ambientContext = null)` | Mints the key on first use. Seals a step DTO with that key. Returns the sealed seed or payload. |
-| `byte[] SealEventData(string instanceId, object eventData)` | Mints the key. Seals raise-time event data with that key. A raiser uses this form to give data to the continuation that the flow declared. If the step operation has no parameter for event data, or the data is not of the declared type, the method throws `InvalidOperationException`. |
+| `byte[] SealEventData(string instanceId, object eventData)` | Seals raise-time event data with the key of a live instance. It does not mint a key. If the instance was erased, or has no live key (it never started, or it finished), it throws `WorkflowInstanceNotFoundException`. A raiser uses this form to give data to the continuation that the flow declared. If the step operation has no parameter for event data, or the data is not of the declared type, the method throws `InvalidOperationException`. |
 | `bool AcceptsEventData` | Is `true` if the step operation declares the second parameter. |
 | `T UnsealStep<T>(string instanceId, byte[] sealedEnvelope)` | Decrypts a sealed payload to a typed DTO. The key must be live. |
 | `byte[]? AmbientOf(string instanceId, byte[] sealedEnvelope)` | Gets the ambient bytes from a sealed payload. After the crypto-shred of the key, it throws. The shipped key stores throw `InvalidOperationException`. |
@@ -65,7 +70,7 @@ subjects. A `WorkflowAction` is not a business result, so this setting has no ef
 
 `leases` and `leaseOptions` set the lease that each completed step gives its instance. The default of
 `leaseOptions` is `InstanceLeaseOptions.Default`: `Idle` is 1 day and `WaitMargin` is 1 hour. `time` is the
-clock for the lease. A native step can set its own lease with
+clock for the lease. `onFailure` gets a lease renewal that failed (see above). A native step can set its own lease with
 [`StepContext.Lease`](#stepcontext). See [Give each instance a lease](../how-to/run-erasure-maintenance.md#give-each-instance-a-lease).
 
 A step operation has one or two parameters. The first parameter is the step DTO. The optional second
@@ -111,12 +116,15 @@ does not see these names. For the full list, see
 
 1. `OnRetaining`.
 2. Remove the lease of the instance, if you wired a lease registry.
-3. Destroy the key (crypto-shred).
-4. Prune the subject index.
-5. `OnTerminated`.
+3. Record the tombstone, for an erasure, if you wired a tombstone.
+4. Destroy the key (crypto-shred).
+5. Prune the subject index.
+6. Clear the held entry of the instance, if you wired a held registry.
+7. `OnTerminated`.
 
 If `OnRetaining` fails three times, the lifecycle goes from `OnRetaining` to `OnRetentionHeld`. The
-framework keeps the key.
+framework keeps the key. A throw from `OnTerminated` or `OnRetentionHeld` does not change the recorded
+outcome. `onFailure` receives it. See [when a hook fails](erasure-events.md#when-a-hook-fails).
 
 ```csharp
 public GovernedTermination(
@@ -126,14 +134,17 @@ public GovernedTermination(
     IHeldInstanceRegistry? heldRegistry = null,
     WorkflowMetrics? metrics = null,
     IErasureTombstone? tombstone = null,
-    IInstanceLeaseRegistry? leases = null);
+    IInstanceLeaseRegistry? leases = null,
+    Action<ErasureFailure>? onFailure = null);
 
 public Task<TerminationOutcome> TerminateAsync(string instanceId, IdempotencyKey key, TerminationTrigger trigger);
 public Task<TerminationOutcome> QuarantineAsync(string instanceId, IdempotencyKey key, int attempts, Exception error);
 ```
 
 `QuarantineAsync` parks a failed instance. It keeps the key and does not crypto-shred. It records the
-instance as held (`HeldKind.Parked`) and calls `OnRetentionHeld`. A driver calls it when a step fails.
+instance as held (`HeldKind.Parked`) and calls `OnRetentionHeld`. A driver calls it when a step fails. If
+the instance is already held for retention (its run ended and `OnRetaining` failed), `QuarantineAsync`
+keeps that retention hold. The re-drive can finish a retention hold; it skips a park.
 
 `contracts` is a SoEx client of `IErasureEvent`. Resolve the client from the host. The client sends each
 erasure event into the host of your component as a request. Inside that request, an erasure event can call

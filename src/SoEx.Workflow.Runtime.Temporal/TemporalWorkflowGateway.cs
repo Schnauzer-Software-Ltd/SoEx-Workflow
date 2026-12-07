@@ -11,7 +11,7 @@ namespace SoEx.Workflow.Runtime.Temporal;
 /// </summary>
 public sealed class TemporalWorkflowGateway(
     ITemporalClient client, string taskQueue, IGatewayAuthorizer? authorizer = null,
-    GatewaySealGuard? guard = null) : IWorkflowGateway
+    GatewaySealGuard? guard = null, WorkflowStepOptions? stepOptions = null) : IWorkflowGateway
 {
     public async Task StartAsync(string instanceId, byte[] sealedSeed)
     {
@@ -22,11 +22,12 @@ public sealed class TemporalWorkflowGateway(
 
         guard?.RequireSealed(sealedSeed, "the start seed");
 
-        byte[] seed = sealedSeed;   // a local for the expression-tree lambda
+        byte[] seed = sealedSeed;   // locals for the expression-tree lambda
+        StepPolicy? policy = StepPolicy.From(stepOptions);
         try
         {
             await client.StartWorkflowAsync(
-                (WorkflowOrchestration wf) => wf.Run(seed, 0),
+                (WorkflowOrchestration wf) => wf.Run(seed, 0, policy),
                 new WorkflowOptions(id: instanceId, taskQueue: taskQueue));
         }
         catch (WorkflowAlreadyStartedException)

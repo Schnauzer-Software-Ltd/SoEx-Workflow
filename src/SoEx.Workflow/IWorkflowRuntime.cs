@@ -34,4 +34,12 @@ public interface IWorkflowRuntime
     bool ShouldContinueAsNew { get; }
 
     void ContinueAsNew(byte[] carryState);
+
+    /// <summary>
+    /// The driver calls this just before it waits for an event or a timer that is not yet due: the instance is
+    /// parked until a raise of one of <paramref name="eventNames"/>, or a timer it set since it last resumed,
+    /// resumes it. A runtime that reports parked instances (InProc does, for <c>ParkedAsync</c>) observes it here.
+    /// The default does nothing.
+    /// </summary>
+    void Parking(IReadOnlyCollection<string> eventNames) { }
 }

@@ -23,7 +23,7 @@ durability by hand from the panel, do these steps:
 
 ## Run
 
-The host keeps SQLite as a file under `/tmp`. Thus it needs no Docker.
+The host keeps SQLite as a file in the temporary folder (`$TMPDIR`, or `/tmp` when it is not set). Thus it needs no Docker.
 
 1. Start the host:
 
@@ -35,7 +35,7 @@ dotnet run --project examples/PiiMaker/Hosts/Elsa/PiiMaker.Host.Elsa.csproj
    file:
 
 ```
-PiiMaker Elsa control panel → http://localhost:5005  (durable SQLite: /tmp/piimaker-elsa-<guid>.db)
+PiiMaker Elsa control panel → http://localhost:5005  (durable SQLite: <temp folder>/piimaker-elsa-<guid>.db)
 ```
 
 Each start of the host process makes a new SQLite file with a new name. When the process stops, it

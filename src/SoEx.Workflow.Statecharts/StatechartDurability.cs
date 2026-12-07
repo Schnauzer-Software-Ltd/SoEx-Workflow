@@ -109,6 +109,111 @@ public static class StatechartDurability
     private static readonly MethodInfo ProblemsOfMethod =
         typeof(StatechartDurability).GetMethod(nameof(ProblemsOf), BindingFlags.NonPublic | BindingFlags.Static)!;
 
+    /// <summary>
+    /// The names in <paramref name="names"/> that the machine can take in <paramref name="state"/>: an active state,
+    /// or one of its ancestors, has a transition for the event (its guard is not evaluated). A name that no state of
+    /// the chart takes is kept too: it is a timer guard, declared so that the wait does not name the timer. A
+    /// machine or snapshot of a shape this cannot inspect keeps every name.
+    /// </summary>
+    internal static IReadOnlyList<string> Accepted(IMachineLogic machine, ISnapshot state, IReadOnlyList<string> names)
+    {
+        Type? contextType = ContextTypeOf(machine.GetType());
+        return contextType is null || names.Count == 0
+            ? names
+            : (IReadOnlyList<string>)AcceptedOfMethod.MakeGenericMethod(contextType).Invoke(null, [machine, state, names])!;
+    }
+
+    private static readonly MethodInfo AcceptedOfMethod =
+        typeof(StatechartDurability).GetMethod(nameof(AcceptedOf), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+    private static IReadOnlyList<string> AcceptedOf<TContext>(
+        StateMachine<TContext> machine, ISnapshot snapshot, IReadOnlyList<string> names)
+    {
+        if (snapshot is not State<TContext> state)
+        {
+            return names;
+        }
+
+        var active = new HashSet<StateNode<TContext>>();
+        foreach (string id in state.Configuration)
+        {
+            if (!machine.TryGetNodeById(id, out StateNode<TContext>? node))
+            {
+                return names;   // a configuration entry this cannot place: keep every name
+            }
+
+            for (StateNode<TContext>? n = node; n is not null; n = n.Parent)
+            {
+                active.Add(n);
+            }
+        }
+
+        active.Add(machine.Root);
+        List<StateNode<TContext>> all = [];
+        Collect(machine.Root);
+        return [.. names.Where(name =>
+        {
+            var probe = new NamedEvent(name, null);
+            bool Takes(StateNode<TContext> n) => n.Transitions.Any(t => t.Event?.Matches(probe) == true);
+            return active.Any(Takes) || !all.Any(Takes);
+        })];
+
+        void Collect(StateNode<TContext> node)
+        {
+            all.Add(node);
+            foreach (StateNode<TContext> child in node.Children)
+            {
+                Collect(child);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A fingerprint of <paramref name="machine"/>: SHA-256 over its id, its version, its chart source when it has
+    /// one, and its state structure. A machine built in C# has no source, and its event names and guards are not
+    /// visible here, so for it the fingerprint sees changes to states, targets, timers and calls only.
+    /// </summary>
+    internal static string Fingerprint(IMachineLogic machine)
+    {
+        var text = new System.Text.StringBuilder();
+        text.Append(machine.Id).Append('|').Append(machine.Version).Append('|');
+        Type? contextType = ContextTypeOf(machine.GetType());
+        if (contextType is not null)
+        {
+            FingerprintOfMethod.MakeGenericMethod(contextType).Invoke(null, [machine, text]);
+        }
+
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text.ToString())));
+    }
+
+    private static readonly MethodInfo FingerprintOfMethod =
+        typeof(StatechartDurability).GetMethod(nameof(FingerprintOf), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+    private static void FingerprintOf<TContext>(StateMachine<TContext> machine, System.Text.StringBuilder text)
+    {
+        text.Append(machine.SourceJson?.GetRawText()).Append('|');
+        Visit(machine.Root);
+
+        void Visit(StateNode<TContext> node)
+        {
+            text.Append('[').Append(node.Id).Append(':').Append(node.Type).Append(':').Append(node.Order)
+                .Append(":h=").Append(node.HistoryType);
+            foreach (TransitionDefinition<TContext> t in node.Transitions.Concat(node.Always))
+            {
+                text.Append(";t>").AppendJoin(',', t.TargetIds).Append('/').Append(t.Event?.Specificity)
+                    .Append('/').Append(t.Actions.Count).Append('/').Append(t.Guard is not null || t.GuardDefinition is not null);
+            }
+
+            text.Append(";after=").Append(node.After.Count).Append(";invokes=").AppendJoin(',', node.Invokes.Select(i => i.Id));
+            foreach (StateNode<TContext> child in node.Children)
+            {
+                Visit(child);
+            }
+
+            text.Append(']');
+        }
+    }
+
     private static Type? ContextTypeOf(Type type) =>
         type.IsGenericType && type.GetGenericTypeDefinition() == typeof(StateMachine<>)
             ? type.GetGenericArguments()[0]

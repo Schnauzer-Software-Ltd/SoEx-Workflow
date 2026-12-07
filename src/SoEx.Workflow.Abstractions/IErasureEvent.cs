@@ -10,8 +10,10 @@ public enum TerminationTrigger
 /// <summary>Passed to <see cref="IErasureEvent.OnRetaining"/> while the key is still live.</summary>
 public sealed record RetainingContext(string InstanceId, IdempotencyKey IdempotencyKey, TerminationTrigger Trigger);
 
-/// <summary>Passed to <see cref="IErasureEvent.OnTerminated"/> after the key is destroyed. PII-free.</summary>
-public sealed record TerminatedContext(string InstanceId);
+/// <summary>Passed to <see cref="IErasureEvent.OnTerminated"/> after the key is destroyed. PII-free.
+/// <paramref name="Trigger"/> is why the instance ended: it completed, or an erasure request (or the sweep) ended it.
+/// A sender older than this member omits it, and it then reads as <see cref="TerminationTrigger.NaturalCompletion"/>.</summary>
+public sealed record TerminatedContext(string InstanceId, TerminationTrigger Trigger = TerminationTrigger.NaturalCompletion);
 
 /// <summary>Passed to <see cref="IErasureEvent.OnRetentionHeld"/> when extraction has failed past retry.
 /// <paramref name="LastError"/> is the scrubbed failure message (the same subject-free string the held log

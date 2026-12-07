@@ -23,14 +23,26 @@ public ErasureCoordinator(
     IHeldInstanceRegistry? heldRegistry = null,
     IErasureRequestRegistry? requestRegistry = null,
     WorkflowMetrics? metrics = null,
-    IInstanceLeaseRegistry? leases = null);
+    IInstanceLeaseRegistry? leases = null,
+    Action<ErasureFailure>? onFailure = null);
 ```
+
+Each pass drives its instances one at a time. A failure on one instance stays with that instance:
+
+- An exception from `resolve`, from a store, or from the transport to a Manager does not stop the pass. The
+  instance gets the state `Failed`. It keeps its key, and the next pass tries it again.
+- The coordinator gives the failure to `onFailure` as an `ErasureFailure(InstanceId, Stage, Error)`.
+  `Stage` is the name of the pass: `erase`, `sweep`, `held-redrive`, or `deadline-review`. The
+  `soex.workflow.erasure.failures` metric counts it with the same `stage` tag.
+- The pass continues with the next instance. Thus one Manager that is down does not stop the erasure of the
+  instances of another Manager.
+- A cancellation of the pass itself (the `cancellationToken` of `SweepAsync`) still stops the pass.
 
 | Member | Description |
 |---|---|
 | `Task<ErasureResult> EraseAsync(ErasureRequest request, Func<string, ErasureTarget?> resolve)` | Runs a request from start to end. It finds the instances in the index. It makes a decision for each instance. It drives each termination to crypto-shred or to quarantine. Then it makes a report. `resolve` maps an instance id to its `ErasureTarget`. `resolve` returns `null` for an id that it cannot resolve. |
 | `Task<ErasureResult> EraseInstancesAsync(ErasureRequest request, IReadOnlyList<string> instanceIds, Func<string, ErasureTarget?> resolve)` | Erases a set of instance ids that is already resolved. The drain uses it. It makes the same decision for each instance as `EraseAsync`. It records the open request in the same way as `EraseAsync`. |
-| `Task<SweepReport> SweepAsync(TimeSpan olderThan, Func<string, ErasureTarget?> resolve, int? maxInstances = null, CancellationToken cancellationToken = default)` | The backstop that runs without a request. It force-terminates each expired live instance. An instance with a lease in `leases` expires when its lease ends. An instance with no lease expires when its key is older than `olderThan`. The pass also removes each lease that has no key. `maxInstances` limits the number of expired instances in one pass. The next pass gets the remainder. `null` sets no limit. Requires an `IEnumerableInstanceKeyStore`. |
+| `Task<SweepReport> SweepAsync(TimeSpan olderThan, Func<string, ErasureTarget?> resolve, int? maxInstances = null, CancellationToken cancellationToken = default)` | The backstop that runs without a request. It force-terminates each expired live instance. An instance with a lease in `leases` expires when its lease ends. An instance with no lease expires when its key is older than `olderThan`. The pass also removes each lease that has no key. It removes such a lease only if the instance still has no key and the lease did not change since the start of the pass (`IInstanceLeaseRegistry.ForgetIfUnchanged`). Thus a new instance with the same id keeps its lease. `maxInstances` limits the number of expired instances in one pass. The next pass gets the remainder. `null` sets no limit. Requires an `IEnumerableInstanceKeyStore`. |
 | `Task<ReDriveReport> ReDriveHeldAsync(Func<string, ErasureTarget?> resolve)` | One pass over the retention holds. It tries their extraction again. The framework cannot resume a parked instance (`HeldKind.Parked`). The pass skips each parked instance and counts it in `ReDriveReport.Parked`. Requires an `IHeldInstanceRegistry`. |
 | `Task<DeadlineReviewReport> ReviewDeadlinesAsync(TimeSpan escalateWithin, Func<string, ErasureTarget?> resolve, Func<DeadlineEscalation, Task>? onEscalate = null)` | One pass over the open requests whose statutory window closes soon. It force-terminates each instance that would breach the deadline. Requires an `IErasureRequestRegistry` and an `IEnumerableInstanceKeyStore`. |
 
@@ -58,10 +70,17 @@ public sealed record ErasureResult(
 
 public sealed record SweepReport(IReadOnlyList<InstanceErasureOutcome> Outcomes, int LeasesPruned = 0)
 {
-    public int Swept { get; }   // Outcomes where State == Complete
-    public int Held  { get; }   // Outcomes where State == Held
+    public int Swept  { get; }   // Outcomes where State == Complete
+    public int Held   { get; }   // Outcomes where State == Held
+    public int Failed { get; }   // Outcomes where State == Failed
 }
+
+// A failure that the erasure machinery contained. Stage: OnRetentionHeld, OnTerminated, lease-renew, erase, sweep,
+// held-redrive, or deadline-review.
+public sealed record ErasureFailure(string InstanceId, string Stage, Exception Error);
 ```
+
+`ReDriveReport` and `DeadlineReviewReport` also have a `Failed` count.
 
 - `ErasureRequest.ReceivedAt` is the start time of the statutory clock.
 - `SweepReport.LeasesPruned` is the number of leases that the pass removed. The instance of each such
@@ -69,12 +88,14 @@ public sealed record SweepReport(IReadOnlyList<InstanceErasureOutcome> Outcomes,
 - `ErasureAction` has two values:
   - `CompleteNaturally`: the instance is bounded. It erases itself before the deadline.
   - `ForceTerminate`.
-- `ErasureState` has four values:
+- `ErasureState` has five values:
   - `Requested`: the coordinator cannot resolve the instance yet. The instance keeps its key for a later
     pass.
   - `InProgress`.
   - `Complete`: a clean shred.
   - `Held`: the extraction failed. The instance is in quarantine.
+  - `Failed`: the pass could not drive the instance (a store fault, or a Manager that does not answer). The
+    instance keeps its key for a later pass.
 - `DeadlineStatus.EscalateBreachRisk` marks a request that can miss its statutory deadline.
 
 ## Collaborators
@@ -84,7 +105,7 @@ public sealed record SweepReport(IReadOnlyList<InstanceErasureOutcome> Outcomes,
 | `StatutoryDeadlineClock` | `(IDeadlinePolicy? policy = null, TimeSpan? escalateWithin = null, TimeProvider? time = null)`. If `policy` is null, the clock uses a conservative default window of 7 days (`ConservativeDefaultWindow`). `escalateWithin` is 1 day by default. |
 | `ErasurePlanner` | `(TimeProvider? time = null)` |
 | `ErasureReporter` | `()` |
-| `TerminationCoordinator` | `(IInstanceKeyStore keys, ISubjectIndex index, int maxRetainingAttempts = 3, Func<int, Task>? backoffDelay = null, IHeldInstanceRegistry? heldRegistry = null, ISubjectMatcher? matcher = null, WorkflowMetrics? metrics = null, IErasureTombstone? tombstone = null, IInstanceLeaseRegistry? leases = null)`. With `leases`, a termination removes the lease of the instance immediately before it destroys the key. |
+| `TerminationCoordinator` | `(IInstanceKeyStore keys, ISubjectIndex index, int maxRetainingAttempts = 3, Func<int, Task>? backoffDelay = null, IHeldInstanceRegistry? heldRegistry = null, ISubjectMatcher? matcher = null, WorkflowMetrics? metrics = null, IErasureTombstone? tombstone = null, IInstanceLeaseRegistry? leases = null, Action<ErasureFailure>? onFailure = null)`. With `leases`, a termination removes the lease of the instance immediately before it destroys the key. `onFailure` receives a failure of `OnTerminated` or `OnRetentionHeld`; see [when a hook fails](erasure-events.md#when-a-hook-fails). |
 
 ## `ErasureSweepLoop`
 
@@ -137,6 +158,8 @@ WorkflowMaintenance.RunAsync(utility, new WorkflowMaintenanceOptions { Enabled =
 
 The runner runs in-process. It has no leader election. It calls the one-pass operations of the external
 face: `DrainEraseRequestsAsync`, `SweepAbandonedAsync`, `ReDriveHeldAsync`, and `ReviewDeadlinesAsync`.
+Each operation returns a `MaintenanceOutcome(long Processed, long Failed)`. `Failed` is the number of
+instances that the pass could not drive. The runner puts it in `LoopPassHealth.FailedInstances`.
 
 The production pattern is a dedicated scheduler that calls these methods. Each utility operation calls
 the matching `ErasureCoordinator` method. The drain calls `EraseInstancesAsync` for each admitted
@@ -297,6 +320,33 @@ that instance.
 > id. These instances share one key, and the router sends their erasure to one Manager only. Design your
 > prefixes so that a collision cannot occur.
 
+## Utility settings
+
+The last constructor parameter of `WorkflowUtility` is `WorkflowUtilityOptions? options`. When SoEx hosts
+the utility, register a `WorkflowUtilityOptions` in the `ServiceCollection` of the utility. Give the utility
+the same values that you give the governed step and the termination of the host. Each setting is optional:
+
+| Setting | Use |
+|---|---|
+| `DeadlinePolicy` | The statutory window of each erasure request. With no policy, the utility uses the 7-day fallback of `StatutoryDeadlineClock`, and each report sets `UsingDefaultPolicy`. Supply the policy of your jurisdiction. |
+| `EscalateWithin` | How close to its deadline an open request escalates. The default is 1 day. |
+| `Time` | The clock for the receipt time, the deadline, the lease expiry and the sweep age. The default is the system clock. |
+| `Tombstone` | Records each erased instance. Give the same `IErasureTombstone` to the `WorkflowSealer` of each flow, so that a later raise with data for an erased instance gets `InstanceNotFound`. |
+| `Metrics` | The `WorkflowMetrics`, including `soex.workflow.erasure.failures`. |
+| `OnFailure` | Gets each failure that a pass contained to one instance. |
+| `MaxRetainingAttempts`, `RetainingBackoff` | How many times one termination tries `OnRetaining` before it holds the instance (default 3), and the wait before each retry. |
+
+`WorkflowSeam.Connect` and `Connect<TErasure>` take an optional `maxRemainingDuration`: the longest time
+that an instance of the flow can still run. If an instance can end before the deadline of a request, the
+drain lets it complete naturally (`ErasureAction.CompleteNaturally`), and the request stays open in the
+open-request registry until the instance ends. With no value, the drain terminates the instance.
+
+```csharp
+seam.Connect("onboard", gateway, sealer, serializer, maxRemainingDuration: TimeSpan.FromDays(2));
+var utility = new WorkflowUtility(seam, keys, index, requestRegistry: requests, pending: pending,
+    options: new WorkflowUtilityOptions { DeadlinePolicy = policy, Tombstone = tombstone, Metrics = metrics });
+```
+
 ## Right-to-erasure: admit and drain
 
 Erasure is a durable pair of operations on the external face: admit and drain. Erasure has no
@@ -304,8 +354,8 @@ synchronous variant.
 
 | Member | Description |
 |---|---|
-| `Task<string> RequestEraseAsync(string subject)` | Uses the index to find the instances of the subject immediately. It admits those PII-free instance ids to the `IPendingErasureRequests` store with a PII-free request id. Then it returns immediately. The drain does the shred. The method is idempotent for each subject: the request id comes from the subject, and a new admit replaces a pending request with the same id. Throws `InvalidOperationException` if no `IPendingErasureRequests` store is wired. |
-| `Task<long> DrainEraseRequestsAsync()` | One pass. It drives each admitted instance to crypto-shred through the termination of the Manager that owns it. Each termination is a synchronous call. Then the pass marks the request drained. Returns the number of drained requests. An instance that the pass cannot erase goes to the open-request registry, if one is wired. It is one of the maintenance passes. When you enable the built-in runner, it runs the drain by default. The host sets the schedule. Throws `InvalidOperationException` if no `IPendingErasureRequests` store is wired. |
+| `Task<string> RequestEraseAsync(string subject)` | Uses the index to find the instances of the subject immediately. It admits those PII-free instance ids to the `IPendingErasureRequests` store with a PII-free request id. Then it returns immediately. The drain does the shred. The method is idempotent for each subject: the request id comes from the subject, and a new admit replaces a pending request with the same id. A new admit keeps the receipt time of the pending request, so the statutory clock runs from the first request. Throws `InvalidOperationException` if no `IPendingErasureRequests` store is wired. |
+| `Task<MaintenanceOutcome> DrainEraseRequestsAsync()` | One pass. It drives each admitted instance to crypto-shred through the termination of the Manager that owns it. Each termination is a synchronous call. The pass marks a request drained only when each of its instances has a final state: shredded, held for retention, or left to complete naturally. If an instance failed or has no owner that the utility can resolve, the request stays pending with only those instances, and the next drain tries them again. `Processed` is the number of drained requests. `Failed` is the number of instances that failed. An instance that the pass cannot erase goes to the open-request registry, if one is wired. It is one of the maintenance passes. When you enable the built-in runner, it runs the drain by default. The host sets the schedule. Throws `InvalidOperationException` if no `IPendingErasureRequests` store is wired. |
 
 ### Backlog monitoring
 

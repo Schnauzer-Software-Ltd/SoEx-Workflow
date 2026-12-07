@@ -35,7 +35,8 @@ The names of the instruments are a stable contract. You can build dashboards on 
 | `soex.workflow.steps.executed` | counter | Governed steps that dispatched successfully. It counts each attempt. |
 | `soex.workflow.steps.failed` | counter | Governed step dispatches that threw. It counts each attempt. The count includes retries. |
 | `soex.workflow.shreds` | counter, tag `outcome=complete\|held` | Terminations that crypto-shredded (`complete`). Terminations that went to held state, and parked step failures (`held`). A held instance keeps its key. |
-| `soex.workflow.sweep.instances` | counter, tag `state=complete\|held\|unresolved` | Instances that a pass of the abandoned-instance sweep handled. |
+| `soex.workflow.sweep.instances` | counter, tag `state=complete\|held\|failed\|unresolved` | Instances that a pass of the abandoned-instance sweep handled. |
+| `soex.workflow.erasure.failures` | counter, tag `stage=OnTerminated\|OnRetentionHeld\|erase\|sweep\|held-redrive\|deadline-review` | Failures that the framework contained. A hook stage is a hook that threw after its outcome was recorded. A pass stage is an instance that the pass could not drive; it keeps its key, and the next pass tries it again. |
 | `soex.workflow.erasure.deadline_escalations` | counter | Erasure requests with an escalated statutory deadline. No framework component increments this counter yet. To see escalations, use the `onEscalate` callback of `ErasureCoordinator.ReviewDeadlinesAsync`. |
 | `soex.workflow.erasure.backlog.count` | gauge | Open erasure requests that wait for a drain. |
 | `soex.workflow.erasure.backlog.oldest_age.seconds` | gauge | The age of the oldest erasure request that the drain has not processed. |
@@ -48,6 +49,9 @@ The names of the instruments are a stable contract. You can build dashboards on 
 - **Held count.** If `shreds{outcome=held}` or `sweep.instances{state=held}` increases, instances go to
   held state with their erasure incomplete. Each held instance keeps its key. Each one needs an operator.
   A retention hold needs an audited re-drive. A parked instance needs an intentional termination.
+- **Contained failures.** If `erasure.failures` increases for a pass stage, a store or the host of a
+  Manager does not answer. The other instances still progress, but the failed instances are not erased.
+  If it increases for a hook stage, your hook fails. The framework does not call the hook again.
 - **Unresolved sweeps.** `sweep.instances{state=unresolved}` counts aged instances that your resolver
   could not map to a target. Their keys stay until you resolve them. Investigate each one.
 - **Step failure rate.** A sustained `steps.failed` rate shows a poison step that retries, or a
@@ -63,9 +67,16 @@ failure only through a hook that you wire. Each loop takes two callbacks:
   receives the name of the pass.
 - `onPass` runs after each pass that succeeds. On `ErasureSweepLoop`, it receives the `SweepReport`. On
   the maintenance loop, it receives the name of the pass and the `LoopPassHealth`.
+  `LoopPassHealth.FailedInstances` is the number of instances that the pass could not drive. A pass with
+  failed instances still succeeds, because it did its work on the others.
 
-1. Wire `onError` to your logging and alerting.
-2. Alert on `LoopPassHealth.ConsecutiveFailures` or on a stale `LastSuccessUtc`.
+Only the cancellation of the loop itself stops a loop. A cancellation from inside a pass, for example the
+timeout of an HTTP client or a store client, is a failed pass: `onError` receives it, and the next tick
+runs the pass again.
+
+1. Wire `onError` and `onPass` to your logging and alerting.
+2. Alert on `LoopPassHealth.ConsecutiveFailures`, on a stale `LastSuccessUtc`, or on
+   `FailedInstances` above zero for more than one pass.
 3. Run the maintenance runner on one instance only.
 4. Monitor that instance from outside.
 
@@ -92,7 +103,9 @@ A held instance keeps its key. The held registry records it. `HeldInstance.Kind`
 The held re-drive pass skips parked instances. The abandoned-instance sweep terminates a parked instance
 when its lease ends. If the parked instance has no lease, the sweep terminates it when it is older than
 `olderThan`. A failed step does not renew the lease. The park therefore keeps the lease of the last step
-that completed.
+that completed. To keep a parked instance longer for an investigation, set `InstanceLeaseOptions.Idle`
+longer than the time that the investigation needs. For a native step, you can also set a longer
+`StepContext.Lease`.
 
 The same procedure repairs a crash between `Destroy` and the prune of the index. The termination runs
 again. It finds that the key is already gone, and prunes the dangling edge again.

@@ -30,7 +30,7 @@ internal class Program
     {
         int port = args is [var p, ..] && int.TryParse(p, out int n) ? n : 5005;
 
-        string db = $"/tmp/piimaker-elsa-{Guid.NewGuid():N}.db";
+        string db = Path.Combine(Path.GetTempPath(), $"piimaker-elsa-{Guid.NewGuid():N}.db");
         string conn = $"Data Source={db};Cache=Shared";
 
         // Workflow governance + the membership system. The governed step is bound to the NATIVE OnboardStep
@@ -78,7 +78,7 @@ internal class Program
         app.Lifetime.ApplicationStopping.Register(() =>
         {
             try { elsa.Dispose(); } catch { /* shutting down */ }
-            foreach (string f in Directory.GetFiles("/tmp", Path.GetFileName(db) + "*"))
+            foreach (string f in Directory.GetFiles(Path.GetDirectoryName(db)!, Path.GetFileName(db) + "*"))
             {
                 try { File.Delete(f); } catch { /* best-effort cleanup */ }
             }

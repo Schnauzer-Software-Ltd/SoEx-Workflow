@@ -48,8 +48,10 @@ public sealed class ErasureSweepLoop(
                     await onPass(report);
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!(ex is OperationCanceledException && cancellation.IsCancellationRequested))
             {
+                // Only the loop's own shutdown ends the loop. A cancellation from anywhere else (an HTTP client
+                // timeout, a store's own token) is a failed pass like any other.
                 // A single failed pass must not kill the backstop; the next interval retries it — but it is no
                 // longer silent. Report it so an operator sees a backstop that has stopped making progress.
                 consecutiveFailures++;

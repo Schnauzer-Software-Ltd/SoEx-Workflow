@@ -1,7 +1,12 @@
 namespace SoEx.Workflow;
 
+/// <summary>What one maintenance pass reports back to its loop.</summary>
+/// <param name="FailedInstances">Instances the pass could not drive; carried into <see cref="LoopPassHealth.FailedInstances"/>.</param>
+public readonly record struct MaintenancePassResult(long FailedInstances);
+
 /// <summary>One named maintenance cadence: a pass to run immediately and then every <see cref="Interval"/>.</summary>
-public sealed record MaintenancePass(string Name, bool Enabled, TimeSpan Interval, Func<CancellationToken, Task> Run);
+public sealed record MaintenancePass(
+    string Name, bool Enabled, TimeSpan Interval, Func<CancellationToken, Task<MaintenancePassResult>> Run);
 
 /// <summary>
 /// A dependency-free driver for the erasure maintenance backstops — sweep abandoned instances, re-drive held
@@ -51,13 +56,16 @@ public sealed class WorkflowMaintenanceLoop(TimeProvider? time = null)
         {
             try
             {
-                await pass.Run(cancellation);
+                MaintenancePassResult result = await pass.Run(cancellation);
                 consecutiveFailures = 0;
                 lastSuccess = clock.GetUtcNow();
-                await Safe(() => onPass?.Invoke(pass.Name, new LoopPassHealth(consecutiveFailures, lastSuccess)));
+                await Safe(() => onPass?.Invoke(
+                    pass.Name, new LoopPassHealth(consecutiveFailures, lastSuccess, result.FailedInstances)));
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!(ex is OperationCanceledException && cancellation.IsCancellationRequested))
             {
+                // Only the loop's own shutdown ends the loop. A cancellation from anywhere else (an HTTP client
+                // timeout, a store's own token) is a failed pass like any other.
                 // A single failed pass must not kill the backstop; the next interval retries it — but it is no
                 // longer silent. Report it so an operator sees a pass that has stopped making progress.
                 consecutiveFailures++;

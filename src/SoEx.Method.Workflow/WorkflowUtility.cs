@@ -31,9 +31,13 @@ public sealed class WorkflowUtility(
     IErasureRequestRegistry? requestRegistry = null,
     Func<string, IErasureEvent?>? resolveErasureFor = null,
     IPendingErasureRequests? pending = null,
-    IInstanceLeaseRegistry? leases = null)
+    IInstanceLeaseRegistry? leases = null,
+    WorkflowUtilityOptions? options = null)
     : SubSystem.IWorkflowUtility, External.IWorkflowUtility
 {
+    private readonly WorkflowUtilityOptions _options = options ?? new WorkflowUtilityOptions();
+    private TimeProvider Time => _options.Time ?? TimeProvider.System;
+
     // ---- SubSystem face: what the manager proxies to -------------------------------------------------
 
     public async Task<SubSystem.StartOutcome> StartAsync(string flowKey, string instanceId, string subject, object firstStep)
@@ -79,10 +83,30 @@ public sealed class WorkflowUtility(
 
         WorkflowSeam.FlowSeam flow = seam.For(raise.FlowKey);
 
+        // A running instance has a live key: the seal of its seed minted it, and only its end or its erasure
+        // destroys it. No key means nothing runs under this id (it never started, it finished, or it was
+        // erased), so the gateway is not called. Each runtime would answer that differently, and most with a
+        // fault, where the caller needs one answer it can act on.
+        if (!keys.Has(raise.InstanceId))
+        {
+            return new SubSystem.RaiseOutcome(Delivered: false, InstanceNotFound: true);
+        }
+
         // Sealed as event DATA, not as a step: the flow's own continuation still decides what runs next, and
         // this only supplies what the raiser knows. The seal refuses here if the flow's operation has no
         // parameter to receive it, so the caller is told at the raise rather than the instance parking later.
-        byte[]? payload = raise.Data is null ? null : flow.Sealer.SealEventData(raise.InstanceId, raise.Data);
+        byte[]? payload;
+        try
+        {
+            payload = raise.Data is null ? null : flow.Sealer.SealEventData(raise.InstanceId, raise.Data);
+        }
+        catch (WorkflowInstanceNotFoundException)
+        {
+            // Nothing is running under this id, so the gateway is not called: reported as data for the same
+            // reason as a raise that was not delivered.
+            return new SubSystem.RaiseOutcome(Delivered: false, InstanceNotFound: true);
+        }
+
         try
         {
             await flow.Gateway.RaiseEventAsync(raise.InstanceId, raise.Name, payload, raise.RaiseId);
@@ -125,7 +149,9 @@ public sealed class WorkflowUtility(
         // PII-free instance ids durably, and return at once. The shred is NOT done here — a drain pass runs it
         // later. Resolving at admit keeps the durable record PII-free (no recoverable subject at rest); a
         // crash between this call and the drain still leaves the admitted ids to process (accept-before-ack).
-        // The request id is a PII-free, stable handle, so a duplicate "forget S" collapses to one request.
+        // The request id is a PII-free, stable handle, so a duplicate "forget S" collapses to one request. A
+        // duplicate keeps the receipt time of the first: the statutory clock runs from the first request, and a
+        // resend must not restart it.
         if (pending is null)
         {
             throw new InvalidOperationException(
@@ -134,62 +160,83 @@ public sealed class WorkflowUtility(
 
         string requestId = DeterministicInstanceId.For("erase", subject);
         IReadOnlyList<string> instanceIds = [.. index.InstancesFor(subject)];
-        pending.Admit(new PendingErasureRequest(requestId, DateTimeOffset.UtcNow, instanceIds));
+        DateTimeOffset receivedAt = pending.Pending().Where(p => p.RequestId == requestId)
+            .Select(p => (DateTimeOffset?)p.ReceivedAt).FirstOrDefault() ?? Time.GetUtcNow();
+        pending.Admit(new PendingErasureRequest(requestId, receivedAt, instanceIds));
         return Task.FromResult(requestId);
     }
 
-    public async Task<long> DrainEraseRequestsAsync()
+    public async Task<External.MaintenanceOutcome> DrainEraseRequestsAsync()
     {
         // One pass: drive each admitted request's instances to crypto-shred through the coordinator (the same
         // per-instance decision, per-manager shred, and held/open-request recording the request path uses), so
-        // a held instance from a drained request is still recorded for deadline review. An unresolved owner is
-        // left with its key; re-delivery is safe (a re-drain of an already-shredded instance is a no-op).
+        // a held instance from a drained request is still recorded for deadline review. A request is drained only
+        // when every instance reached a final state; one with a failed or unresolved instance stays pending and the
+        // next pass re-drives it (a re-drain of an already-shredded instance is a no-op).
         if (pending is null)
         {
             throw new InvalidOperationException(
                 "DrainEraseRequestsAsync requires an IPendingErasureRequests store to be supplied to the utility.");
         }
 
+        RequireOneErasureRouting();
         ErasureCoordinator coordinator = Coordinator();
         long drained = 0;
+        long failed = 0;
         foreach (PendingErasureRequest request in pending.Pending())
         {
-            await coordinator.EraseInstancesAsync(
+            ErasureResult result = await coordinator.EraseInstancesAsync(
                 new ErasureRequest(request.RequestId, request.ReceivedAt, []), request.InstanceIds, Target);
-            pending.Drained(request.RequestId);
-            drained++;
+            failed += result.Outcomes.Count(o => o.State == ErasureState.Failed);
+            List<string> open = [.. result.Outcomes
+                .Where(o => o.State is ErasureState.Failed or ErasureState.Requested)
+                .Select(o => o.InstanceId)];
+            if (open.Count == 0)
+            {
+                pending.Drained(request.RequestId);
+                drained++;
+            }
+            else
+            {
+                // Keep only what is still open, under the same id and receipt time, so the next pass does not
+                // re-run the instances that already reached a final state (and their hooks).
+                pending.Admit(request with { InstanceIds = open });
+            }
         }
 
-        return drained;
+        return new External.MaintenanceOutcome(drained, failed);
     }
 
-    public async Task<long> SweepAbandonedAsync(long olderThanSeconds)
+    public async Task<External.MaintenanceOutcome> SweepAbandonedAsync(long olderThanSeconds)
     {
         // The request-independent backstop (one pass): force-terminate the live instances whose lease ran out (or,
         // with no lease, whose key is older than the threshold) — abandoned before their termination hook ran. The sweep logic is owned here; the host owns the cadence.
+        RequireOneErasureRouting();
         SweepReport report = await Coordinator().SweepAsync(TimeSpan.FromSeconds(olderThanSeconds), Target);
-        return report.Outcomes.Count;
+        return new External.MaintenanceOutcome(report.Outcomes.Count, report.Failed);
     }
 
-    public async Task<long> ReDriveHeldAsync()
+    public async Task<External.MaintenanceOutcome> ReDriveHeldAsync()
     {
         // One pass: audited retry of every quarantined instance's termination extraction.
+        RequireOneErasureRouting();
         ErasureCoordinator.ReDriveReport report = await Coordinator().ReDriveHeldAsync(Target);
-        return report.ReDriven;
+        return new External.MaintenanceOutcome(report.ReDriven, report.Failed);
     }
 
-    public async Task<long> ReviewDeadlinesAsync(long escalateWithinSeconds)
+    public async Task<External.MaintenanceOutcome> ReviewDeadlinesAsync(long escalateWithinSeconds)
     {
         // One pass: force-terminate instances whose statutory deadline is at risk (trusted to self-erase but
         // still live within the window). Needs the request log; with none wired, there is nothing to review.
         if (requestRegistry is null)
         {
-            return 0;
+            return new External.MaintenanceOutcome(0, 0);
         }
 
+        RequireOneErasureRouting();
         ErasureCoordinator.DeadlineReviewReport report =
             await Coordinator().ReviewDeadlinesAsync(TimeSpan.FromSeconds(escalateWithinSeconds), Target);
-        return report.Forced;
+        return new External.MaintenanceOutcome(report.Forced, report.Failed);
     }
 
     // The resolve callback every maintenance pass shares: the owning entry component's erasure termination,
@@ -199,25 +246,32 @@ public sealed class WorkflowUtility(
     // surfaces as a not-erased outcome — never a silent drop and never a shred against the wrong contract.
     private ErasureTarget? Target(string instanceId)
     {
-        if (resolveErasureFor is not null && seam.DeclaresErasure)
-        {
-            throw new InvalidOperationException(
-                "the flows declare their erasure contracts and a resolveErasureFor router is also supplied. Use one of them.");
-        }
-
+        RequireOneErasureRouting();
         IErasureEvent? contracts = resolveErasureFor is not null ? resolveErasureFor(instanceId)
             : seam.DeclaresErasure ? seam.ErasureFor(instanceId)
             : SoEx.Proxy.ForService<IErasureEvent>();
         return contracts is null
             ? null
-            : new ErasureTarget(instanceId, contracts, new IdempotencyKey(instanceId, "terminal", 0), MaxRemainingDuration: null);
+            : new ErasureTarget(instanceId, contracts, new IdempotencyKey(instanceId, "terminal", 0), seam.MaxRemainingFor(instanceId));
+    }
+
+    // A configuration error, so it fails the whole pass at its start. Inside the per-instance resolve it would be
+    // contained to each instance like a transport fault, and the pass would report failed instances instead.
+    private void RequireOneErasureRouting()
+    {
+        if (resolveErasureFor is not null && seam.DeclaresErasure)
+        {
+            throw new InvalidOperationException(
+                "the flows declare their erasure contracts and a resolveErasureFor router is also supplied. Use one of them.");
+        }
     }
 
     // A fresh coordinator per call — the planner/clock/reporter are stateless; the durable state is the shared
     // index, key store, and (optional) maintenance logs and leases. SweepAsync needs the enumerable key set.
     private ErasureCoordinator Coordinator() => new(
-        index, new StatutoryDeadlineClock(), new ErasurePlanner(),
-        new TerminationCoordinator(keys, index, heldRegistry: heldRegistry, leases: leases), new ErasureReporter(),
-        keys as IEnumerableInstanceKeyStore, time: null, heldRegistry: heldRegistry, requestRegistry: requestRegistry,
-        leases: leases);
+        index, new StatutoryDeadlineClock(_options.DeadlinePolicy, _options.EscalateWithin, Time), new ErasurePlanner(Time),
+        new TerminationCoordinator(keys, index, Math.Max(1, _options.MaxRetainingAttempts), _options.RetainingBackoff,
+            heldRegistry, metrics: _options.Metrics, tombstone: _options.Tombstone, leases: leases, onFailure: _options.OnFailure),
+        new ErasureReporter(), keys as IEnumerableInstanceKeyStore, Time, heldRegistry, requestRegistry,
+        _options.Metrics, leases, _options.OnFailure);
 }

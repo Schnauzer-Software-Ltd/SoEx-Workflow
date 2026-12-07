@@ -300,7 +300,7 @@ public static class MembershipSystem
         switch (subjectChoice)
         {
             case "efcore":
-                string db = Environment.GetEnvironmentVariable("PIIMAKER_ERASURE_SQLITE") ?? "/tmp/piimaker-erasure.db";
+                string db = Environment.GetEnvironmentVariable("PIIMAKER_ERASURE_SQLITE") ?? Path.Combine(Path.GetTempPath(), "piimaker-erasure.db");
                 DbContextOptions<ErasureDbContext> options = new DbContextOptionsBuilder<ErasureDbContext>()
                     .UseSqlite($"Data Source={db}").Options;
                 var ef = new ErasureStores(options, SubjectProtector(), keys);
@@ -331,7 +331,7 @@ public static class MembershipSystem
                     Environment.GetEnvironmentVariable("PIIMAKER_SUBJECTINDEX_DATABASE") ?? "PiiMakerSubjects"),
                     SubjectProtector(), keys);
             case "efcore":
-                string db = Environment.GetEnvironmentVariable("PIIMAKER_SUBJECTINDEX_SQLITE") ?? "/tmp/piimaker-subjects.db";
+                string db = Environment.GetEnvironmentVariable("PIIMAKER_SUBJECTINDEX_SQLITE") ?? Path.Combine(Path.GetTempPath(), "piimaker-subjects.db");
                 DbContextOptions<SubjectIndexDbContext> options = new DbContextOptionsBuilder<SubjectIndexDbContext>()
                     .UseSqlite($"Data Source={db}").Options;
                 return new EfCoreSubjectIndex(options, SubjectProtector(), keys);
@@ -358,7 +358,7 @@ public static class MembershipSystem
                 var ravenRequests = new RavenDbErasureRequestRegistry(store, SubjectProtector());
                 return (new RavenDbHeldInstanceRegistry(store), ravenRequests, ravenRequests);
             case "efcore":
-                string db = Environment.GetEnvironmentVariable("PIIMAKER_MAINTENANCE_SQLITE") ?? "/tmp/piimaker-maintenance.db";
+                string db = Environment.GetEnvironmentVariable("PIIMAKER_MAINTENANCE_SQLITE") ?? Path.Combine(Path.GetTempPath(), "piimaker-maintenance.db");
                 DbContextOptions<MaintenanceDbContext> options = new DbContextOptionsBuilder<MaintenanceDbContext>()
                     .UseSqlite($"Data Source={db}").Options;
                 var efRequests = new EfCoreErasureRequestRegistry(options, SubjectProtector());

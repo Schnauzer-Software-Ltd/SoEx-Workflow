@@ -38,7 +38,13 @@ public sealed class WorkflowSealer(
     /// Wraps raise-time event <i>data</i> into the opaque durable envelope and seals it under the instance
     /// key. This is the seal for a raiser who wants the flow's own declared continuation to run carrying its
     /// data — as opposed to <see cref="Seal"/>, which supplies the next step outright and so requires knowing
-    /// what the flow does next. Same key, same tombstone refusal.
+    /// what the flow does next.
+    /// <para>
+    /// It never mints. Event data is only for an instance that is already running, so an instance with no live key
+    /// (never started, finished, or erased) is refused with <see cref="WorkflowInstanceNotFoundException"/>. Minting
+    /// here would leave a key that no termination ever destroys, and the sweep would later run the instance's
+    /// erasure hooks a second time.
+    /// </para>
     /// <para>
     /// Requires the entrypoint contract. The seal checks here, where the raiser can still be told about it,
     /// that the operation declares a second parameter and that this is the type it declares.
@@ -48,11 +54,14 @@ public sealed class WorkflowSealer(
     {
         if (tombstone?.IsErased(instanceId) == true)
         {
-            throw new InvalidOperationException(
-                $"instance '{instanceId}' was erased — refusing to re-mint its key. A raise arriving after the crypto-shred must not resurrect the flow.");
+            throw new WorkflowInstanceNotFoundException(instanceId, "was erased; a raise after the crypto-shred has nothing to resume");
         }
 
-        keys.Mint(instanceId);
+        if (!keys.Has(instanceId))
+        {
+            throw new WorkflowInstanceNotFoundException(instanceId, "has no live key: it never started, or it already finished");
+        }
+
         return keys.Encrypt(instanceId, WorkflowEnvelope.ForEventData(serializer, operationName, eventData, contract));
     }
 }

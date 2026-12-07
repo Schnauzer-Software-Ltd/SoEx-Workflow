@@ -17,13 +17,17 @@ kinds:
 
 ## Declare the known types
 
-A binding serializer binds a value to its declared type. In two places of a governed flow, the declared
+A binding serializer binds a value to its declared type. In three places of a governed flow, the declared
 type is `object`:
 
 - The ambient context bag. On each governed step, it carries the `SubjectContext` entry as a dictionary
   value. This entry holds the subjects of the instance.
 - The portable `WorkflowAction`. Its members `Complete.Result`, `RaiseIntoNext.NextStep`,
   `Loop.CarryState`, `WaitForEvent.OnTimeout` and `EventBranch.OnEvent` hold your step DTOs.
+- The business result of a native step. The runtime journals this result in clear text
+  (`clearJournalResult: true`). Before that, the governed step writes the result as an `object` to look for
+  subjects in it. Declare the result type, for example a `StepReceipt` record, or the first native step
+  fails.
 
 `WorkflowKnownTypes.Framework` holds the framework types for these places: `SubjectContext`,
 `EventBranch`, and each `WorkflowAction` variant. Your step DTOs are the other part. Only your code knows
@@ -129,6 +133,18 @@ instance key.
 > decryption, to find a plaintext envelope. With the open serializer, these caller bytes can name a type to
 > construct. Authorize each gateway caller before the guard runs. See
 > [Authorize the gateway seam](authorize-the-gateway-seam.md).
+
+## Event data of a value type
+
+A step can declare its event-data parameter as a value type, for example `int?`, `Guid?`, `decimal?` or an
+enum. The governed step reads the raised data as the declared type on each serializer. The open serializer
+writes these values without a type marker, so without this read an `int` arrives as a `long` and the step
+parks.
+
+> [!CAUTION]
+> Do not declare event data as `DateTimeOffset` with the open serializer. The SoEx endpoint pipeline reads
+> the value back as `DateTime` and the step call fails. Send the value as a string or in a record. The
+> System.Text.Json serializer reads `DateTimeOffset` correctly.
 
 ## See also
 

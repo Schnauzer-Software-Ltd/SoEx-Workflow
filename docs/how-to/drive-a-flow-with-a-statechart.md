@@ -44,8 +44,13 @@ three parts:
 ### What goes across the wire
 
 Each node loads the chart locally at start. The chart stays on that node. The snapshot goes across the
-wire, on the sealed step DTO. The node feeds the snapshot back into the chart that it holds. If the chart
-changed after the instance parked, the node feeds the snapshot into the version that wrote it.
+wire, on the sealed step DTO. The node feeds the snapshot back into the chart that it holds. A chart with a
+`version` and a `MachineVersions` registry can change after an instance parked. The node then feeds the
+snapshot into the version that wrote it. A chart that changes with no new version is refused at the resume. The
+step carries a fingerprint of the chart that wrote it, and a different fingerprint stops the step with
+`InvalidOperationException`. The instance parks with its key, and you can register the earlier chart as a
+version to recover it. A chart built in C# has no source text, so its fingerprint sees only its states,
+their targets, timers and calls.
 
 ## 1. Write the Manager
 
@@ -229,7 +234,15 @@ You declare `ResumableEvents`. Two facts make this necessary:
 - The runtime journals each of these names in clear text as its delivery key. Thus you must choose the
   names that a flow exposes.
 
+Each wait lists only the declared events that the current state, or one of its parent states, can take.
+The library does not evaluate guards for this. Thus a raise of an event that the state cannot take yet
+waits for a state that can take it. Elsa is different: it refuses a raise that has no wait. A declared
+event that no state of the chart takes is in each wait. This is the timer guard of
+[A wait on a timer only](#a-wait-on-a-timer-only).
+
 If more than one event can be delivered at the same time, the declared order sets which one wins.
+
+`StatechartStep` refuses a list that names one event two times.
 
 `ResumableEvents` contains only the events that a person or a system outside the flow raises. The results
 of calls and the raises that the chart makes to itself stay inside the step. Do not declare them.
@@ -285,7 +298,8 @@ Each wait branch seals a separate continuation. The continuation of the branch t
 step which event occurred.
 
 `MachineEventData.Data` is JSON. By default, a JSON primitive arrives at the machine as the matching CLR
-value. An object or an array arrives at the machine as a `JsonElement`.
+value. A string arrives as a string and a boolean as a `bool`. A whole number arrives as a `long`, and a
+number with a fraction as a `double`. An object or an array arrives at the machine as a `JsonElement`.
 
 2. To give the transitions a type for pattern matching, override `EventDataConverter`.
 
@@ -570,9 +584,14 @@ waits only on an `after(...)` transition, the step gives the wait an event branc
 text, and the PII guard checks it, the same as other branch names. A caller who knows the name can raise
 it and fire the timer early.
 
-To let only the timer move the flow, declare a resumable event that the chart does not handle. The wait
+To let only the timer move the flow, declare a resumable event that no state of the chart handles. The wait
 then uses that event as its branch. The timer is the timeout of the wait. A raise of that event leaves the
 machine in its state. The flow then waits again with the same deadline.
+
+> [!CAUTION]
+> On Restate, do not raise the guard event. A Restate promise resolves one time for each name in a
+> generation. After a raise, each later wait on the same name resumes at once, and the flow loops. The same
+> occurs for each chart that waits two times on one event name in a generation.
 
 ### Refused effects
 

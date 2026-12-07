@@ -11,8 +11,11 @@ This package is the Elsa runtime adapter. It holds the native termination hook
 > [!WARNING]
 > Before you use this package, you must decide how you get the three json-everything packages that Elsa
 > needs. Their binaries on nuget.org come with a maintenance fee agreement. Each option below needs an
-> action in your project. If you do nothing, restore still downloads the nuget.org `JsonSchema.Net`
-> binary, because Elsa references it. See [The json-everything packages](#the-json-everything-packages).
+> action in your project. If you do nothing and your feeds do not have the `.1001` builds, restore gives
+> three `NU1603` warnings and uses the next nuget.org versions of all three packages (for example
+> `JsonSchema.Net` 9.4.1). These binaries come with the agreement. If your feeds have the `.1001` builds,
+> restore uses them, but it also downloads the nuget.org `JsonSchema.Net` 9.4.0 binary, because Elsa
+> references it. See [The json-everything packages](#the-json-everything-packages).
 
 ## The json-everything packages
 

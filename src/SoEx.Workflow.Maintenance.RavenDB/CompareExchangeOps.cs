@@ -75,6 +75,27 @@ internal static class CompareExchangeOps
         }
     }
 
+    /// <summary>Deletes the entry only while <paramref name="matches"/> holds for its current value. The delete is
+    /// made at the index that was read, so a write after the read makes it fail; it is then re-read.</summary>
+    public static void DeleteIf<T>(IDocumentStore store, string key, Func<T, bool> matches) where T : class
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            CompareExchangeValue<T>? current = store.Operations.Send(new GetCompareExchangeValueOperation<T>(key));
+            if (current?.Value is not { } value || !matches(value))
+            {
+                return; // gone, or changed since it was read: keep it.
+            }
+
+            if (store.Operations.Send(new DeleteCompareExchangeValueOperation<T>(key, current.Index)).Successful)
+            {
+                return;
+            }
+
+            Backoff(attempt);
+        }
+    }
+
     // Exponential backoff capped at ~25ms, fully jittered, so concurrent retriers on a hot compare-exchange key
     // spread out instead of re-colliding in lockstep (a tight immediate-retry spin thunders under contention).
     private static void Backoff(int attempt) =>

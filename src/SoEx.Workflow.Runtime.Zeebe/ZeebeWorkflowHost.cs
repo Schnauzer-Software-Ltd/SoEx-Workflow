@@ -122,8 +122,9 @@ public static class ZeebeWorkflowHost
         string jobType,
         IGovernedStep step,
         Func<string, long, string, byte[], Task<object?>> run,
-        string? workerName = null) =>
-        OpenStepWorker(client, jobType, step, (id, key, kind, seed, _) => run(id, key, kind, seed), workerName);
+        string? workerName = null,
+        WorkflowStepOptions? options = null) =>
+        OpenStepWorker(client, jobType, step, (id, key, kind, seed, _) => run(id, key, kind, seed), workerName, options);
 
     /// <summary>
     /// As the overload above, for a step that receives raise-time <b>event data</b>. The extra
@@ -140,13 +141,17 @@ public static class ZeebeWorkflowHost
     /// </para>
     /// <para>A named variable that is absent reads as empty — the same task resumed by a bare raise. A named
     /// variable holding anything but a base64 string is a modelling error and raises a PII-free incident.</para>
+    /// <para><paramref name="options"/>: its <see cref="WorkflowStepOptions.StepTimeout"/> is the job timeout
+    /// (30 seconds when null). After it, the broker hands the job to a worker again. The attempt limit on Zeebe
+    /// is the <c>retries</c> of the BPMN service task, not <see cref="WorkflowStepOptions.MaxAttempts"/>.</para>
     /// </summary>
     public static IJobWorker OpenStepWorker(
         IZeebeClient client,
         string jobType,
         IGovernedStep step,
         Func<string, long, string, byte[], byte[], Task<object?>> run,
-        string? workerName = null) =>
+        string? workerName = null,
+        WorkflowStepOptions? options = null) =>
         client.NewWorker()
             .JobType(jobType)
             .Handler(async (jobClient, job) =>
@@ -157,7 +162,7 @@ public static class ZeebeWorkflowHost
             })
             .MaxJobsActive(5)
             .Name(workerName ?? jobType)
-            .Timeout(TimeSpan.FromSeconds(30))
+            .Timeout(options?.StepTimeout ?? TimeSpan.FromSeconds(30))
             .PollInterval(TimeSpan.FromMilliseconds(100))
             .Open();
 

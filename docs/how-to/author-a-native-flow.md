@@ -38,7 +38,9 @@ the flow must persist ciphertext only. PII is personally identifiable informatio
 5. Do not pass a plaintext DTO or ambient bytes as an activity argument.
 6. If a step operation returns a business result that is not `null`, construct the `GovernedStep` with
    `clearJournalResult: true`. Otherwise the step throws. The guard then scans the result, so the result
-   must be PII-free. See [the governed core](../reference/governed-core.md#governedstepi).
+   must be PII-free. See [the governed core](../reference/governed-core.md#governedstepi). With a binding
+   serializer, such as the default System.Text.Json one, also declare the result type in the known types of
+   each host. See [Declare the known types](choose-a-serializer.md#declare-the-known-types).
 
 Each runtime snippet in this guide uses these shared parts:
 

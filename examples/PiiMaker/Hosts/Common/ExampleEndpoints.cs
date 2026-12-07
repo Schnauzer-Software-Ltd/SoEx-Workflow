@@ -49,8 +49,8 @@ public static class ExampleEndpoints
         app.MapPost("/example/erase", async (EraseRequest r) =>
         {
             string requestId = await system.Workflow.RequestEraseAsync(r.Subject);
-            long drained = await system.Workflow.DrainEraseRequestsAsync();
-            return Results.Json(new { subject = r.Subject, requestId, drained });
+            var drain = await system.Workflow.DrainEraseRequestsAsync();
+            return Results.Json(new { subject = r.Subject, requestId, drained = drain.Processed, failed = drain.Failed });
         });
     }
 

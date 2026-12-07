@@ -55,4 +55,4 @@ across continue-as-new generations:
 Thus the idempotency key `(InstanceId, DtoType, Sequence)` stays unique for the full life of the instance.
 A new generation never uses sequence 0 again. Thus its first step does not collide with the first step of
 the previous generation. An earlier version did not carry the sequence. This caused an infinite
-continue-as-new on Temporal. `PortableContinueAsNewIdempotencyTests` now covers it.
+continue-as-new on Temporal. A test now covers it.

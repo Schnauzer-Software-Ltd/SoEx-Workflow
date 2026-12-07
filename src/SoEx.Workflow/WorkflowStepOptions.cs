@@ -25,8 +25,32 @@ public sealed record WorkflowStepOptions
     /// <summary>Ceiling on any single retry delay.</summary>
     public TimeSpan MaxRetryDelay { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Per-step run budget the adapter enforces (Temporal/DTFx StartToClose, Zeebe job lock). Null = the adapter default.</summary>
+    /// <summary>
+    /// Per-step run budget. A step that runs longer fails with a <see cref="TimeoutException"/>, which retries like
+    /// any other failure. The InProc, Elsa and Durable Task drivers stop waiting for the step; Temporal uses it as
+    /// the activity's start-to-close timeout; Zeebe as the job timeout. A step that times out is not cancelled
+    /// (SoEx has no cancellation), so its effect can still happen after the retry started: wire an idempotency
+    /// store if a step must not run twice. Null = no budget.
+    /// </summary>
     public TimeSpan? StepTimeout { get; init; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>Waits for <paramref name="step"/> for at most <see cref="StepTimeout"/>.</summary>
+    public Task<T> WithinStepTimeout<T>(Task<T> step) =>
+        StepTimeout is { } budget && budget > TimeSpan.Zero && budget != Timeout.InfiniteTimeSpan
+            ? WaitAsync(step, budget)
+            : step;
+
+    private static async Task<T> WaitAsync<T>(Task<T> step, TimeSpan budget)
+    {
+        try
+        {
+            return await step.WaitAsync(budget);
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException($"the step ran longer than its StepTimeout of {budget}");
+        }
+    }
 
     /// <summary>
     /// A terminal exception is never retried — the step goes straight to park. Null = every failure retries up

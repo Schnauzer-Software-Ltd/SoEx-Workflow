@@ -180,11 +180,13 @@ while the payload is still readable. Write the data that you must keep to a gove
 must be idempotent on the idempotency key of the context.
 
 **`OnTerminated`** — The hook that runs after termination and after the shred. Use it for PII-free
-bookkeeping, for example an audit or the release of locks.
+bookkeeping, for example an audit or the release of locks. It runs at most once. If it throws, the
+framework reports the failure and the termination stays complete.
 
 **`OnRetentionHeld` / retention held / quarantine** — The names of the state after an extraction failure
-or after a step failure that parks the instance. This state is not final. The key stays. The automatic
-retry stops. After an extraction failure, the instance gets a flag for an audited re-drive. A parked
+or after a step failure that parks the instance. This state is not final. The key stays. The retries of
+the termination stop. After an extraction failure, the re-drive pass tries the extraction again on its
+schedule. A parked
 instance stays held until an intentional termination. See *Held*.
 
 **Held** — The state of a quarantined instance. `HeldInstance.Kind` gives the cause:

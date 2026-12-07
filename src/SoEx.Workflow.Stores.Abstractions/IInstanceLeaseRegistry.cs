@@ -28,4 +28,19 @@ public interface IInstanceLeaseRegistry
 
     /// <summary>A snapshot of every recorded lease.</summary>
     IReadOnlyCollection<InstanceLease> Leases();
+
+    /// <summary>
+    /// Removes the lease for <see cref="InstanceLease.InstanceId"/> only if it is still exactly
+    /// <paramref name="expected"/>, so a lease renewed after <paramref name="expected"/> was read survives. The
+    /// sweep uses this to prune leases whose instance has gone. The shipped registries do the compare and the
+    /// remove as one atomic operation; this default reads and then removes, so a durable implementation should
+    /// override it.
+    /// </summary>
+    void ForgetIfUnchanged(InstanceLease expected)
+    {
+        if (Leases().Any(l => l == expected))
+        {
+            Forget(expected.InstanceId);
+        }
+    }
 }

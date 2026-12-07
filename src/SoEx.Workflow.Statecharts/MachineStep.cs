@@ -54,6 +54,15 @@ public sealed record MachineStep(
     /// </summary>
     public string? Start { get; init; }
 
+    /// <summary>
+    /// A fingerprint of the chart that wrote this step: its source, when it came from a chart document, and
+    /// its state structure (states, their kinds and order, transition targets, timers and calls). A resume on a
+    /// chart with a different fingerprint is refused, so a chart changed in place under a parked instance fails
+    /// loudly instead of being applied to it. Null on a step written before the fingerprint existed: it is not
+    /// checked.
+    /// </summary>
+    public string? ChartFingerprint { get; init; }
+
     /// <summary>Pending timer deadlines (UTC ticks) by timer id; empty rather than null, so the journaled
     /// shape is the same whether or not the machine had timers running.</summary>
     public IReadOnlyDictionary<string, long> Deadlines { get; init; } =

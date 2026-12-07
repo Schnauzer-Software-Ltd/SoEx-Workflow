@@ -32,6 +32,7 @@ public sealed class WorkflowDriver<I>(
                 long sequence = runtime.NextSequence();
                 lastSequence = sequence;
                 object? result = await DispatchWithRetryAsync(current, eventData, sequence);
+                byte[] dispatchedData = eventData;
                 eventData = [];
                 WorkflowAction action = result as WorkflowAction
                     ?? throw new InvalidOperationException(
@@ -59,7 +60,16 @@ public sealed class WorkflowDriver<I>(
                         break;
 
                     case WorkflowAction.Delay delay:
-                        await runtime.DelayAsync(delay.Duration);
+                        Task timer = runtime.DelayAsync(delay.Duration);
+                        if (!timer.IsCompleted)
+                        {
+                            runtime.Parking([]);
+                        }
+
+                        await timer;
+                        // A Delay re-runs the same continuation after the timer, so it gets the same raise-time data again: the data
+                        // belongs to that one continuation, not to one attempt at it.
+                        eventData = dispatchedData;
                         break;
 
                     case WorkflowAction.Loop loop:
@@ -104,7 +114,7 @@ public sealed class WorkflowDriver<I>(
             attempt++;
             try
             {
-                return await step.DispatchGovernedAsync(current, eventData, runtime.InstanceId, sequence);
+                return await _options.WithinStepTimeout(step.DispatchGovernedAsync(current, eventData, runtime.InstanceId, sequence));
             }
             catch (Exception ex) when (_options.ShouldRetry(attempt, ex))
             {
@@ -144,6 +154,11 @@ public sealed class WorkflowDriver<I>(
         if (wait.Timeout is { } timeout)
         {
             racing.Add(runtime.DelayAsync(timeout));
+        }
+
+        if (!racing.Any(t => t.IsCompleted))
+        {
+            runtime.Parking(names);
         }
 
         await Task.WhenAny(racing);

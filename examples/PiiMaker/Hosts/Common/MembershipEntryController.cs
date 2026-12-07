@@ -40,6 +40,18 @@ public sealed class IMembershipManagerController : Controller
             });
         }
 
+        // No instance runs under the id (never started, finished, or erased): the raise had no effect, and a
+        // retry would not change that, so 404.
+        if (result.InstanceNotFound)
+        {
+            return NotFound(new
+            {
+                error = $"not found — no workflow instance runs under '{result.InstanceId}'. "
+                    + "It never started, it finished, or it was erased.",
+                instanceId = result.InstanceId,
+            });
+        }
+
         // A raise the runtime did not deliver had no effect and is safe to repeat, so it is a "try again
         // shortly", not a fault: answer 503 with Retry-After. The manager learns it as data, because the
         // workflow utility's proxy does not carry the exception.

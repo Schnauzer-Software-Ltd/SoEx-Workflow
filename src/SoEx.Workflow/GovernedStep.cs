@@ -147,6 +147,7 @@ public sealed class GovernedStep<I> : IGovernedStep where I : class
     private readonly WorkflowSealer _sealer;
     private readonly ISubjectMatcher _matcher;
     private readonly Type? _eventDataType;
+    private readonly Action<ErasureFailure>? _onFailure;
     private readonly bool _clearJournalResult;
     private readonly WorkflowMetrics? _metrics;
     private readonly IInstanceLeaseRegistry? _leases;
@@ -158,7 +159,8 @@ public sealed class GovernedStep<I> : IGovernedStep where I : class
         IIdempotencyStore? idempotency, IInstanceKeyStore keys, ISubjectIndex index,
         string? operationName = null, ISubjectMatcher? subjectMatcher = null, bool clearJournalResult = false,
         WorkflowMetrics? metrics = null, IErasureTombstone? tombstone = null,
-        IInstanceLeaseRegistry? leases = null, InstanceLeaseOptions? leaseOptions = null, TimeProvider? time = null)
+        IInstanceLeaseRegistry? leases = null, InstanceLeaseOptions? leaseOptions = null, TimeProvider? time = null,
+        Action<ErasureFailure>? onFailure = null)
     {
         ArgumentNullException.ThrowIfNull(keys);
         ArgumentNullException.ThrowIfNull(index);
@@ -181,6 +183,7 @@ public sealed class GovernedStep<I> : IGovernedStep where I : class
         _leases = leases;
         _leaseOptions = leaseOptions ?? InstanceLeaseOptions.Default;
         _time = time ?? TimeProvider.System;
+        _onFailure = onFailure;
     }
 
     // The governed operation: the contract's sole method by default, or — for a multi-operation
@@ -463,7 +466,12 @@ public sealed class GovernedStep<I> : IGovernedStep where I : class
     // wait's timeout), which is only known now. This runs inside the governed dispatch, which every adapter runs as
     // the step itself (an activity, a job, a journaled call) and never on orchestration replay, so a late replay
     // cannot extend the lease. A redelivered step that the idempotency store collapses renews again, which only
-    // restates the lease it already wrote. A store failure fails the step, which the runtime retries.
+    // restates the lease it already wrote.
+    //
+    // A store failure does NOT fail the step. The step's effect has already run, so failing it would make the
+    // runtime run the effect again and, after the retries, park a healthy instance. The failure is reported
+    // instead, and the next step renews. The cost: until a later renewal lands, the instance keeps its older
+    // lease (or, with none, its key's age), so the sweep can treat a long wait as expired earlier than declared.
     private void RenewLease(string instanceId, object? result, TimeSpan? declaredLease)
     {
         if (_leases is null || _leaseOptions.LeaseAfter(result, declaredLease) is not { } lease)
@@ -473,7 +481,14 @@ public sealed class GovernedStep<I> : IGovernedStep where I : class
 
         DateTimeOffset now = _time.GetUtcNow();
         DateTimeOffset expiresAt = lease > DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now + lease;
-        _leases.Renew(new InstanceLease(instanceId, now, expiresAt));
+        try
+        {
+            _leases.Renew(new InstanceLease(instanceId, now, expiresAt));
+        }
+        catch (Exception error)
+        {
+            TerminationCoordinator.ReportFailure(_onFailure, _metrics, new ErasureFailure(instanceId, "lease-renew", error));
+        }
     }
 
     // Folds raise-time event data into the step envelope BEFORE anything reads it, so metadata extraction,
@@ -505,6 +520,7 @@ public sealed class GovernedStep<I> : IGovernedStep where I : class
         object eventData = WorkflowEnvelope.EventDataArg(Serializer, _keys.Decrypt(instanceId, sealedEventData), typeof(I))
             ?? throw new InvalidOperationException(
                 $"the event data raised at '{OperationName}' carried no argument to hand to the step");
+        eventData = AsDeclaredScalar(eventData, _eventDataType!);
 
         // Check the type at the merge as well as at the seal. The seal catches a raiser who named the wrong
         // type; this catches one who used the wrong SEAL — raising a step (SealStep) at a branch that declared
@@ -521,6 +537,39 @@ public sealed class GovernedStep<I> : IGovernedStep where I : class
 
         return WorkflowEnvelope.WithEventData(Serializer, stepEnvelope, eventData, typeof(I));
     }
+
+    // A serializer that does not bind declared types (the stock Newtonsoft one) reads a scalar in an object slot
+    // back as its own loose form: a whole number as Int64, a Guid as String, a decimal as Double, a date as
+    // DateTime, an enum as Int64. The seal checked the type, so the value is right and only its CLR type is
+    // loose. Read it again as the declared type through the same serializer. Only scalars: a record that
+    // arrives as another type is the wrong seal, and the check after this must still refuse it.
+    private object AsDeclaredScalar(object value, Type declared)
+    {
+        if (declared.IsInstanceOfType(value) || !IsScalar(Nullable.GetUnderlyingType(declared) ?? declared) || !IsLoose(value))
+        {
+            return value;
+        }
+
+        try
+        {
+            object? typed = ReadAs.MakeGenericMethod(declared).Invoke(Serializer, [Serializer.Serialize<object>(value)]);
+            return typed is not null && declared.IsInstanceOfType(typed) ? typed : value;
+        }
+        catch (System.Reflection.TargetInvocationException)
+        {
+            return value; // not readable as the declared type: the type check that follows reports it.
+        }
+    }
+
+    private static readonly System.Reflection.MethodInfo ReadAs = typeof(IMessageSerializer).GetMethods()
+        .Single(m => m.Name == nameof(IMessageSerializer.Deserialize) && m.GetParameters().Length == 1);
+
+    private static bool IsScalar(Type t) =>
+        t.IsPrimitive || t.IsEnum || t == typeof(decimal) || t == typeof(Guid) || t == typeof(DateTime)
+        || t == typeof(DateTimeOffset) || t == typeof(TimeSpan) || t == typeof(DateOnly) || t == typeof(TimeOnly);
+
+    private static bool IsLoose(object value) =>
+        value is string or long or double or bool or DateTime or decimal or int;
 
     // Guards a *native* business result: the consumer's own orchestrator reads it, so the backend journals it
     // in clear (as the activity/step result) and it escapes the termination shred. A portable WorkflowAction is

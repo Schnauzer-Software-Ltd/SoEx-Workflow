@@ -23,7 +23,7 @@ public readonly record struct HeldInstance(
     HeldKind Kind = HeldKind.RetentionHold);
 
 /// <summary>
-/// Records the instances quarantined by <see cref="TerminationCoordinator"/> so the maintenance backstop can
+/// Records the instances quarantined by <c>TerminationCoordinator</c> so the maintenance backstop can
 /// find and re-drive them — held state is otherwise only a one-shot <c>OnRetentionHeld</c> callback with
 /// nowhere to look it up later. An entry appears when an instance is held and is cleared when it finally
 /// terminates (a successful re-drive, or a deliberate termination of a park). In-process by default

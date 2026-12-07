@@ -80,6 +80,17 @@ public sealed class EfCoreInstanceLeaseRegistry : IInstanceLeaseRegistry
         db.Set<LeaseEntity>().Where(e => e.InstanceId == instanceId).ExecuteDelete();
     }
 
+    public void ForgetIfUnchanged(InstanceLease expected)
+    {
+        // One conditional DELETE: the row goes only while it still holds the lease that was read.
+        using DbContext db = New();
+        db.Set<LeaseEntity>()
+            .Where(e => e.InstanceId == expected.InstanceId
+                && e.RenewedAt == expected.RenewedAt
+                && e.ExpiresAt == expected.ExpiresAt)
+            .ExecuteDelete();
+    }
+
     public IReadOnlyCollection<InstanceLease> Leases()
     {
         using DbContext db = New();

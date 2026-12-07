@@ -54,7 +54,8 @@ public sealed partial class MembershipManager(MembershipPolicy policy, InstanceI
         static TriggerResult Started(string id, WfSubSystem.StartOutcome outcome) =>
             new(id, outcome.AlreadyExists);
         static TriggerResult Raised(string id, WfSubSystem.RaiseOutcome outcome) =>
-            new(id, AlreadyStarted: false, RaiseNotDelivered: !outcome.Delivered);
+            new(id, AlreadyStarted: false,
+                RaiseNotDelivered: !outcome.Delivered && !outcome.InstanceNotFound, InstanceNotFound: outcome.InstanceNotFound);
 
         switch (trigger)
         {

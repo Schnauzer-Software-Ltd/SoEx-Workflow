@@ -13,4 +13,8 @@ namespace SoEx.Method.Workflow.SubSystem;
 /// just after a park). The raise then had no effect: retry it after a short delay, with the same
 /// <see cref="WorkflowEvent.RaiseId"/>. A raise that was not delivered is not recorded as applied, so the retry
 /// is not deduped away.</param>
-public sealed record RaiseOutcome(bool Delivered);
+/// <param name="InstanceNotFound"><c>true</c> when the raise carried data and the instance is not running: it never
+/// started, it already finished, or it was erased. <see cref="Delivered"/> is then <c>false</c> and a retry does
+/// not help. The framework sees this only for a raise with data; a raise without data at such an instance is
+/// reported by the runtime.</param>
+public sealed record RaiseOutcome(bool Delivered, bool InstanceNotFound = false);

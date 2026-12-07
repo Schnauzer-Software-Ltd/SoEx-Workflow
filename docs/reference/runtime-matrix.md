@@ -98,7 +98,8 @@ fires the timer. You must host the resumer. Until you do, a portable timer on El
 indefinite time. Do one of these:
 
 - Run a background resumer in the production Elsa host. The resumer scans the due `__timer` bookmarks
-  and resumes them.
+  and resumes them. Give each resume the payload and event data from `ElsaEventPayload.ResolveTimer(bookmark)`.
+  A `Delay` keeps the event data of the step that it re-runs, and the bookmark holds that data.
 - Configure the scheduling feature of Elsa.
 
 For a portable flow that uses durable timers, we recommend Temporal.
@@ -108,7 +109,8 @@ For a portable flow that uses durable timers, we recommend Temporal.
 The `IWorkflowGateway` interface is the same on each runtime. The normal path behaves the same on each
 runtime. A shared gateway conformance suite in the private test repository checks this. The suite
 asserts the same start→raise behavior on InProc, Durable Task, Temporal, Elsa, and Restate. It also
-checks the rejection of a duplicate start on these five runtimes. Zeebe is not in this suite.
+checks the rejection of a duplicate start on these five runtimes. On Elsa, the suite uses a small probe
+workflow with no governed step. Other tests run the governed driver on Elsa. Zeebe is not in this suite.
 
 If an adapter detects a duplicate start, it raises `WorkflowInstanceAlreadyExistsException`. A caller
 thus catches one type on each runtime. The example shows this exception as an HTTP 409. Five adapters
@@ -119,18 +121,20 @@ caller for the runtime that you use.
 
 | Behavior | InProc | Durable Task | Temporal | Elsa | Restate | Zeebe |
 |---|---|---|---|---|---|---|
-| **Duplicate start** (same id two times) | `WorkflowInstanceAlreadyExistsException` while the instance runs. A completed id becomes free. You can onboard it again. | `WorkflowInstanceAlreadyExistsException` while the instance is live. A completed id becomes free. | `WorkflowInstanceAlreadyExistsException` (from `WorkflowAlreadyStartedException`) while a run with that id is open. With the default id-reuse policy of Temporal, a closed id becomes free. | `WorkflowInstanceAlreadyExistsException` if the Elsa instance store holds an instance with that correlation id. The instance can be live or completed. The id stays taken while the store keeps the instance. | `WorkflowInstanceAlreadyExistsException`. A key runs one time only. A completed key thus stays taken. | Plain `StartAsync`: **the adapter cannot detect it**. The broker makes the key. The caller owns start idempotency. `StartByMessageAsync` removes duplicates by message id within a TTL. |
+| **Duplicate start** (same id two times) | `WorkflowInstanceAlreadyExistsException` while the instance runs. A completed id becomes free. You can onboard it again. | `WorkflowInstanceAlreadyExistsException` while the instance is live. A completed id becomes free. | `WorkflowInstanceAlreadyExistsException` (from `WorkflowAlreadyStartedException`) while a run with that id is open. With the default id-reuse policy of Temporal, a closed id becomes free. | `WorkflowInstanceAlreadyExistsException` while a running (or suspended) instance has that correlation id. A completed id becomes free. | `WorkflowInstanceAlreadyExistsException`. A key runs one time only. A completed key thus stays taken. | Plain `StartAsync`: **the adapter cannot detect it**. The broker makes the key. The caller owns start idempotency. `StartByMessageAsync` removes duplicates by message id within a TTL. |
 | **Raise before the wait is armed** | buffered (one slot for each event name) | buffered (each raise is a separate event) | buffered (durable signal, one slot for each event name) | rejected with `InvalidOperationException` (no bookmark yet) | resolves the durable promise. The wait reads it when it arms. | buffered by the broker for the message TTL |
-| **Second raise of one event name** (no `raiseId`) | delivered to the next wait on that name. If two raises arrive before a wait takes one, the second replaces the first. | delivered to the next wait on that name. Each raise stays in the queue. | delivered to the next wait on that name. If two raises arrive before a wait takes one, the second replaces the first. | resumes only if the flow armed a new bookmark with that name. Otherwise, `InvalidOperationException`. | dropped with no error in the same generation (write-once promise). After a `Loop`, a raise goes to the new generation. | a separate message. The broker correlates it to an open message-catch event, or buffers it for the TTL. |
+| **Second raise of one event name** (no `raiseId`) | delivered to the next wait on that name. Each raise stays in the queue. | delivered to the next wait on that name. Each raise stays in the queue. | delivered to the next wait on that name. Each raise stays in the queue. | resumes only if the flow armed a new bookmark with that name. Otherwise, `InvalidOperationException`. | dropped with no error in the same generation (write-once promise). After a `Loop`, a raise goes to the new generation. | a separate message. The broker correlates it to an open message-catch event, or buffers it for the TTL. |
 | **Multi-branch wait** (named events that race the timer) | All branches park at the same time. Declared order breaks a tie. | one external-event receiver for each branch | one signal name for each branch, checked in declared order | one bookmark for each branch. Resume burns the other bookmarks. | one durable promise for each branch. All promises race together. Each name is write-once in each generation. | portable flow not available (native BPMN only) |
-| **Statechart-backed step** ([how-to](../how-to/drive-a-flow-with-a-statechart.md)) | yes | yes | yes | yes. A machine with an `after(...)` timer needs the timer resumer above. | yes. Exception: a machine that the SAME event name can resume two times in one generation (write-once promise). | not available (no portable flow) |
+| **Statechart-backed step** ([how-to](../how-to/drive-a-flow-with-a-statechart.md)) | yes | yes | yes | yes. A machine with an `after(...)` timer needs the timer resumer above. | yes. A wait lists only the events that the current state can take. Exception: a machine that the SAME event name resumes two times in one generation (write-once promise), which includes a raised timer guard. | not available (no portable flow) |
 | **Idempotent raise** (`raiseId`) | removes duplicates (a set of handled ids for each instance, for the life of the instance) | removes duplicates (portable flow, for each generation. The set resets at continue-as-new.) | removes duplicates (portable flow, for each generation. The set resets at continue-as-new.) | removes duplicates if you configure an `IIdempotencyStore`. Otherwise, `NotSupportedException`. | removes duplicates by design (write-once promise). `raiseId` is advisory. | removes duplicates by broker message id within the TTL |
 
 Results for the caller:
 
-- On InProc, Durable Task, and Temporal, you can start a completed id again as a new instance. On Elsa,
-  the id stays taken while the instance store keeps the completed instance. On Restate, a key runs one
-  time only. Follow the rule of the runtime that you target.
+- On InProc, Durable Task, Temporal, and Elsa, you can start a completed id again as a new instance. On
+  Restate, a key runs one time only. Follow the rule of the runtime that you target.
+- On Elsa, a raise goes to the running instance with that correlation id. A completed instance with the
+  same id does not get it. If two running instances have one correlation id, the raise fails with
+  `InvalidOperationException`.
 - On Elsa, arm the wait before you raise, or retry the raise. A raise with no correlated instance, or
   with no bookmark for the event name in the saved instance, gets `InvalidOperationException`. The
   bookmark store of Elsa is separate from the instance store, and it can lag. If the resume finds no
@@ -141,9 +145,9 @@ Results for the caller:
 - On InProc, Durable Task, Temporal, and Elsa, two raises of one event name are two business events. The
   framework does not remove duplicates by event name. A raise of an event that the instance already
   handled runs its `OnEvent` continuation again, under a new sequence. To make one raise idempotent, give
-  it a `raiseId`. On InProc and Temporal, a raise waits in one slot for each event name. If two raises of
-  one name arrive before a wait takes the first, only the second stays. Restate is different: see the
-  multi-branch item below.
+  it a `raiseId`. On InProc, Durable Task and Temporal, raises of one name that arrive before a wait takes
+  them stay in a queue. Each later wait on that name takes the next raise, in arrival order. Restate is
+  different: see the multi-branch item below.
 - On Temporal and Durable Task, the `raiseId` set covers one generation. It resets at continue-as-new. A
   retried raise that crosses a `Loop` (CAN) boundary can thus arrive two times. If a raise must occur one
   time only across a CAN boundary, control it with a durable effect. The in-memory set does not cover
@@ -160,11 +164,12 @@ Results for the caller:
 - For a single active start on Zeebe, use `StartByMessageAsync`. The broker removes duplicates for the
   TTL. Plain `StartAsync` gives no protection against a duplicate start. With plain `StartAsync`, start
   from a `DeterministicInstanceId` and control re-entry at the seam.
-- On Elsa, the gateway finds the existing instance first and then creates the new one. These are two
-  operations, not one atomic operation. Elsa makes its own instance id for each create. Thus two starts
-  of one logical id at the same time can both pass the check. Two live instances of one logical id then
-  share one key. The first instance to terminate shreds the live data of the other. If concurrent starts
-  can occur, control the single active start on Elsa too.
+- On Elsa, the gateway finds a running instance first and then creates the new one. It does the two
+  operations under a lock on the id, from the `IDistributedLockProvider` of the Elsa host. The lock
+  reaches as far as that provider. The default provider of Elsa is a file lock, so it covers the hosts on
+  one machine. Gateways on more than one machine can start the same id. In that case, register a
+  distributed lock provider in the Elsa host, for example a database or Redis lock. With no provider, the
+  lock covers one process.
 - A multi-branch wait behaves the same on each portable runtime, with one exception. On Restate, a
   durable promise is write-once for each event NAME for the life of a generation. A Restate branch thus
   delivers only the first raise that it gets. A resend button is an example of a branch with more than
@@ -236,7 +241,8 @@ failure path never destroys the key. For a native flow, see
 | **Retry** | driver loop (bounded exponential backoff) | activity `RetryPolicy` (`TaskOptions`) | activity `RetryPolicy` | driver loop | Restate retries the failed `ctx.run` (see the caution below) | broker job retries. Each failure removes one retry. |
 | **When the retries are used** | park (key kept, held) | park (quarantine activity) | park (quarantine activity) | park (key kept, held) | no park path (see the caution below) | broker incident (key kept) |
 | **Default** | 3 attempts, 1s → 2s backoff | ← same | ← same | ← same | the retry policy of the Restate server. The sidecar sets no bound. | BPMN task `retries`, then incident |
-| **Settings for each binding** | `WorkflowStepOptions` on the driver | static default in the orchestration (the SDK constructs it) | ← same | `WorkflowStepOptions` on the activity | none in the sidecar | BPMN `retries` attribute |
+| **Settings for each binding** | `WorkflowStepOptions` on the driver | `WorkflowStepOptions` on the gateway (`stepOptions`) | ← same | `WorkflowStepOptions` on the activity | none in the sidecar | BPMN `retries` attribute |
+| **`StepTimeout`** | the driver stops waiting for the step | the activity stops waiting for the step | activity start-to-close timeout | the driver stops waiting for the step | not used. The sidecar has one HTTP timeout for all steps (`STEP_TIMEOUT_SECS`, default 60 s). | job timeout of the step worker (`options` of `OpenStepWorker`) |
 
 Earlier versions had two destructive defaults. The current versions remove them:
 
@@ -257,10 +263,24 @@ Durable Task, Elsa, and Temporal now park the instance after a bounded retry.
 
 ### Options for each binding on the replay runtimes
 
-On Durable Task and Temporal, the SDK constructs the orchestration or workflow on the replay path. The
-SDK thus reads the retry policy from a static default. It does not read a `WorkflowStepOptions` for each
-binding. Tune the default in one central place. Overrides for each binding on these two runtimes are a
-follow-up. The InProc and Elsa drivers take options for each binding directly.
+On Durable Task and Temporal, the SDK constructs the orchestration or workflow on the replay path, so it
+cannot take options from the host. Give the options to the gateway instead:
+`new TemporalWorkflowGateway(client, taskQueue, stepOptions: options)` or
+`new DurableTaskWorkflowGateway(client, stepOptions: options)`. The gateway puts them in the input of the
+instance (`StepPolicy`). Each instance thus keeps the options it started with, on every replay and
+across `Loop` (continue-as-new). An instance that started before this change has no options in its input
+and uses `WorkflowStepOptions.Default`.
+
+`IsTerminal` is code, not data, so it does not go in the input. On these two runtimes, each step failure
+retries up to `MaxAttempts`.
+
+### Step timeout
+
+A step that runs longer than `StepTimeout` fails with a `TimeoutException`. The failure retries like any
+other failure, and the instance parks when the attempts are used. SoEx has no cancellation, so the
+framework cannot stop the step. On InProc, Elsa and Durable Task, the framework stops waiting for it, and
+the step can still complete its effect after the retry started. Make a slow step idempotent, or wire an
+idempotency store. Set `StepTimeout` to `null` for no limit.
 
 ### Failure in a native flow
 

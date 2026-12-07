@@ -61,7 +61,7 @@ public interface IWorkflowGateway
 
 | Runtime | Gateway | Notes |
 |---|---|---|
-| InProc | `InProcWorkflowGateway<I>` | Portable flow only. Owns the instance registry. `CompletionAsync(id)` returns a task that completes with the serialized result of the instance. |
+| InProc | `InProcWorkflowGateway<I>` | Portable flow only. Owns the instance registry. The optional `options` set the step policy, and the optional `time` runs the timers on that clock (with no clock, the timers fire only on `Advance`). `ParkedAsync(id)` completes when the instance waits for an event or a timer, or ends. `CompletionAsync(id)` returns a task that completes with the serialized result of the instance. |
 | Durable Task | `DurableTaskWorkflowGateway` | Uses the portable flow by default. For a native orchestration, give its name and an input factory. |
 | Temporal | `TemporalWorkflowGateway` | Uses a client and a task queue. `StartAsync` starts the portable flow. A raise sends the `RaiseEvent(name, payload, raiseId)` signal. A native workflow that receives gateway raises exposes a signal with the same name and shape. |
 | Elsa | `ElsaWorkflowGateway` | Starts a definition with the instance id as the correlation id. Resumes the parked bookmark by correlation. A `raiseId` needs an `IIdempotencyStore` on the gateway. Without a store, a raise with a `raiseId` throws `NotSupportedException`. If the bookmark store cannot find the bookmark yet, the raise throws `WorkflowRaiseNotDeliveredException`. See [Retry a raise that was not delivered](#retry-a-raise-that-was-not-delivered). |
@@ -99,11 +99,22 @@ short delay:
 ```csharp
 RaiseOutcome outcome = await utility.RaiseEventAsync(
     new WorkflowEvent("onboard", instanceId, "account-verified") { RaiseId = "verified" });
-if (!outcome.Delivered)
+if (outcome.InstanceNotFound)
+{
+    // Nothing runs under this id. Do not retry.
+}
+else if (!outcome.Delivered)
 {
     // The raise had no effect. Retry it later with the same raise id.
 }
 ```
+
+A running instance has a live key. If the instance has no live key, the utility does not call the gateway,
+with or without `Data`. It returns `RaiseOutcome(Delivered: false, InstanceNotFound: true)`. This occurs when
+the instance never started, when it finished, or when it was erased. The answer is the same on each runtime.
+A retry does not help. A raise with `Data` is sealed under the key of the instance. The seal does not make a
+new key for an instance with no key: a new key would never be destroyed. `WorkflowSealer.SealEventData` and
+`GovernedStep.SealEventData` throw `WorkflowInstanceNotFoundException` in this case.
 
 ## `IGatewayAuthorizer`
 
@@ -157,7 +168,7 @@ public interface IWorkflowUtility
 | Member | Use when |
 |---|---|
 | `StartAsync` | You start a flow. It seals `firstStep` with the per-instance key. It binds `subject` as the ambient. It returns `AlreadyExists` as data, with no exception. A duplicate start from a derived id is the usual case. The answer must go back through the proxy. |
-| `RaiseEventAsync` | You continue a parked flow with a business event. The flow resumes into the continuation that it sealed at wait time. The caller thus needs no knowledge of the flow. A `WorkflowEvent` names the flow, the instance, and the event. [`WorkflowEvent`](#workflowevent) describes its optional parts. It returns `Delivered` as data. `Delivered` is `false` when the runtime resumed nothing. The answer must go back through the proxy. |
+| `RaiseEventAsync` | You continue a parked flow with a business event. The flow resumes into the continuation that it sealed at wait time. The caller thus needs no knowledge of the flow. A `WorkflowEvent` names the flow, the instance, and the event. [`WorkflowEvent`](#workflowevent) describes its optional parts. It returns `Delivered` and `InstanceNotFound` as data. `Delivered` is `false` when the runtime resumed nothing. `InstanceNotFound` is `true` when no instance runs under the id. The answer must go back through the proxy. |
 | `SubjectsForAsync` | You need the subjects that the index still maps to an instance. The main use is a must-retain carve-out in `OnRetaining`. It opens a blob sealed with the per-instance key. After the crypto-shred of the instance, it thus returns no subjects. |
 | `InstancesForAsync` | You need the instances of this flow that hold a subject. It is the reverse of `SubjectsForAsync`. |
 

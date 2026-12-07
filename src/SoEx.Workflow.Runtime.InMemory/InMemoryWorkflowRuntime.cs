@@ -6,8 +6,17 @@ namespace SoEx.Workflow.Runtime.InMemory;
 /// memory; nothing survives a restart (by design). The clock is advanced explicitly
 /// (<see cref="Advance"/>) so durable timers fire instantly under test.
 /// </summary>
-public sealed class InMemoryWorkflowRuntime(string instanceId) : IWorkflowRuntime
+public sealed class InMemoryWorkflowRuntime(string instanceId, TimeProvider? time = null) : IWorkflowRuntime
 {
+    // Parked: the driver waits for a raise or a timer. Set by Parking, cleared when a raise or a timer resumes
+    // the driver. _parkedSignal completes at the next park. A raise resumes the driver only for a name it waits on
+    // (an earlier wait can leave a waiter registered for another name), and a timer only if the driver set it for
+    // this park (_resumes counts the resumes; each timer records the count when it was set).
+    private bool _isParked;
+    private HashSet<string> _parkedOn = [];
+    private long _resumes;
+    private TaskCompletionSource _parkedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private readonly Dictionary<string, object?> _state = [];
     private long _sequence;
 
@@ -15,7 +24,9 @@ public sealed class InMemoryWorkflowRuntime(string instanceId) : IWorkflowRuntim
     // a test advances time, while the driver runs concurrently), so guard them with one lock.
     private readonly Lock _gate = new();
     private readonly Dictionary<string, TaskCompletionSource<byte[]>> _waiters = [];
-    private readonly Dictionary<string, byte[]> _delivered = [];
+    // Raises that arrived before a wait took them, in arrival order for each event name. Each raise is a
+    // business event, so a second raise of one name waits behind the first instead of replacing it.
+    private readonly Dictionary<string, Queue<byte[]>> _delivered = [];
 
     // Raise ids already handled for this instance — the per-instance dedup state for idempotent raises.
     // A re-raise carrying a handled id is dropped; ids persist across generations (an id is a business
@@ -31,9 +42,19 @@ public sealed class InMemoryWorkflowRuntime(string instanceId) : IWorkflowRuntim
 
     public Task DelayAsync(TimeSpan delay)
     {
+        if (time is not null)
+        {
+            // A real timer on the supplied clock (Advance does not move it).
+            long setAt;
+            lock (_gate) { setAt = _resumes; }
+            return Task.Delay(delay, time).ContinueWith(
+                _ => { lock (_gate) { if (setAt == _resumes) { Resumed(); } } },
+                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
         lock (_gate)
         {
-            var timer = new PendingTimer(_clock + delay);
+            var timer = new PendingTimer(_clock + delay, _resumes);
             _timers.Add(timer);
             return timer.Task;
         }
@@ -43,9 +64,15 @@ public sealed class InMemoryWorkflowRuntime(string instanceId) : IWorkflowRuntim
     {
         lock (_gate)
         {
-            if (_delivered.Remove(eventName, out byte[]? buffered))
+            if (_delivered.TryGetValue(eventName, out Queue<byte[]>? buffered))
             {
-                return Task.FromResult(buffered);
+                byte[] first = buffered.Dequeue();
+                if (buffered.Count == 0)
+                {
+                    _delivered.Remove(eventName);
+                }
+
+                return Task.FromResult(first);
             }
 
             if (!_waiters.TryGetValue(eventName, out TaskCompletionSource<byte[]>? waiter))
@@ -71,9 +98,21 @@ public sealed class InMemoryWorkflowRuntime(string instanceId) : IWorkflowRuntim
                     return Task.CompletedTask;
                 }
 
-                if (!_waiters.Remove(eventName, out waiter))
+                if (_waiters.Remove(eventName, out waiter))
                 {
-                    _delivered[eventName] = payload;
+                    if (_parkedOn.Contains(eventName))
+                    {
+                        Resumed();
+                    }
+                }
+                else
+                {
+                    if (!_delivered.TryGetValue(eventName, out Queue<byte[]>? queue))
+                    {
+                        _delivered[eventName] = queue = new Queue<byte[]>();
+                    }
+
+                    queue.Enqueue(payload);
                 }
             }
 
@@ -87,17 +126,54 @@ public sealed class InMemoryWorkflowRuntime(string instanceId) : IWorkflowRuntim
     public void Advance(TimeSpan by)
     {
         List<PendingTimer> due;
-        TimeSpan now;
         lock (_gate)
         {
             _clock += by;
-            now = _clock;
-            due = [.. _timers];
+            due = [.. _timers.Where(t => t.TryClaim(_clock))];
+            if (due.Any(t => t.SetAt == _resumes))
+            {
+                // Before the timers complete: the driver they resume may park again at once.
+                Resumed();
+            }
         }
 
         foreach (PendingTimer timer in due)
         {
-            timer.FireIfDue(now);
+            timer.Fire();
+        }
+    }
+
+    /// <inheritdoc />
+    public void Parking(IReadOnlyCollection<string> eventNames)
+    {
+        TaskCompletionSource signal;
+        lock (_gate)
+        {
+            _isParked = true;
+            _parkedOn = [.. eventNames];
+            signal = _parkedSignal;
+        }
+
+        signal.TrySetResult();
+    }
+
+    /// <summary>Completes when the driver is parked: at once if it is parked now, otherwise at its next park.</summary>
+    public Task ParkedAsync()
+    {
+        lock (_gate)
+        {
+            return _isParked ? Task.CompletedTask : _parkedSignal.Task;
+        }
+    }
+
+    // Call under _gate: a raise or a timer resumed the driver, so the next ParkedAsync waits for the next park.
+    private void Resumed()
+    {
+        _resumes++;
+        if (_isParked)
+        {
+            _isParked = false;
+            _parkedSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 
@@ -115,20 +191,27 @@ public sealed class InMemoryWorkflowRuntime(string instanceId) : IWorkflowRuntim
         CarryState = carryState;
     }
 
-    private sealed class PendingTimer(TimeSpan fireAt)
+    private sealed class PendingTimer(TimeSpan fireAt, long setAt)
     {
+        public long SetAt => setAt;
+
         private readonly TaskCompletionSource _tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool _fired;
 
         public Task Task => _tcs.Task;
 
-        public void FireIfDue(TimeSpan now)
+        // Call under the runtime's lock: true once, when the timer is due.
+        public bool TryClaim(TimeSpan now)
         {
-            if (!_fired && fireAt <= now)
+            if (_fired || fireAt > now)
             {
-                _fired = true;
-                _tcs.TrySetResult();
+                return false;
             }
+
+            _fired = true;
+            return true;
         }
+
+        public void Fire() => _tcs.TrySetResult();
     }
 }

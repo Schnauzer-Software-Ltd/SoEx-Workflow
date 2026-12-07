@@ -28,7 +28,7 @@ public readonly record struct PendingBacklog(int Count, DateTimeOffset? OldestRe
 
 /// <summary>
 /// Records admitted-but-not-yet-drained erasure requests so the front door can accept them durably and a drain
-/// pass can process them on the host's cadence. <see cref="ReceivedAt"/> is captured at admit so the statutory
+/// pass can process them on the host's cadence. <see cref="PendingErasureRequest.ReceivedAt"/> is captured at admit so the statutory
 /// clock anchors to when the request arrived, not when it drained. In-process by default
 /// (<c>InMemoryPendingErasureRequests</c>); a durable, shared implementation lets the admit survive a crash
 /// before the drain runs (the "durably accept before ack" guarantee) and lets a separate worker drain the fleet.

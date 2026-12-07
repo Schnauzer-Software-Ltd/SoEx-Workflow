@@ -3,7 +3,7 @@ using SoEx.Workflow;
 
 namespace SoEx.Workflow.Runtime.DurableTask;
 
-public sealed record StepInput(byte[] Payload, string InstanceId, long Sequence, byte[]? EventData = null)
+public sealed record StepInput(byte[] Payload, string InstanceId, long Sequence, byte[]? EventData = null, long? TimeoutTicks = null)
 {
     /// <summary>
     /// Raise-time event data to merge into this dispatch, if any. Normalised to empty rather than null because
@@ -62,7 +62,10 @@ public sealed class StepActivity(IGovernedStep step)
         {
             ambient = step.AmbientOf(input.InstanceId, input.Payload);
             step.GuardVisibleName(input.InstanceId, ambient);
-            action = (await step.DispatchGovernedAsync(input.Payload, input.EventData, input.InstanceId, input.Sequence)) as WorkflowAction
+            // Durable Task has no activity timeout of its own, so the step's budget is applied here.
+            Task<object?> dispatch = step.DispatchGovernedAsync(input.Payload, input.EventData, input.InstanceId, input.Sequence);
+            WorkflowStepOptions budget = new() { StepTimeout = input.TimeoutTicks is { } t ? TimeSpan.FromTicks(t) : null };
+            action = (await budget.WithinStepTimeout(dispatch)) as WorkflowAction
                 ?? throw new InvalidOperationException($"the '{step.OperationName}' operation did not return a {nameof(WorkflowAction)}");
 
             // Fold in whatever this step enrolled before the flattening below guards or seals anything. Inside

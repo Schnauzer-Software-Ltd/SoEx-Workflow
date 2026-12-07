@@ -7,6 +7,7 @@ public enum ErasureState
     InProgress,
     Held,       // quarantined (OnRetentionHeld) — non-final, key retained
     Complete,
+    Failed,     // the pass could not drive it (a store or transport fault) — non-final, key retained, retried next pass
 }
 
 /// <summary>How precisely an erasure can be reported — degrades without subject context.</summary>

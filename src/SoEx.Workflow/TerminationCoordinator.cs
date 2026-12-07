@@ -7,16 +7,32 @@ public enum TerminationOutcome
 }
 
 /// <summary>
+/// A failure the erasure machinery contained instead of rethrowing, so one instance cannot stall a pass and an
+/// observability hook cannot undo a durable record. <see cref="Stage"/> names where it happened:
+/// <c>OnRetentionHeld</c> or <c>OnTerminated</c> (a hook that threw after its outcome was durably recorded), or
+/// the pass that was driving the instance (<c>erase</c>, <c>sweep</c>, <c>held-redrive</c>,
+/// <c>deadline-review</c>), or <c>lease-renew</c> (a governed step whose lease renewal failed after the step ran). <see cref="Error"/> is the raw exception: it can carry personal data, so treat it as
+/// you treat the consumer's own logs, not as telemetry.
+/// </summary>
+public sealed record ErasureFailure(string InstanceId, string Stage, Exception Error);
+
+/// <summary>
 /// Drives the termination lifecycle the three contracts encode:
 /// <c>OnRetaining</c> (while the key is live) → destroy the key (crypto-shred) →
 /// prune the subject index → <c>OnTerminated</c>; or, when <c>OnRetaining</c> fails
 /// past the retry boundary, → <c>OnRetentionHeld</c> with the key <b>retained</b>
 /// (non-final). A held instance recovers via the audited <see cref="ReDriveAsync"/>.
+/// <para>
+/// <c>OnRetentionHeld</c> and <c>OnTerminated</c> run after the outcome they announce is durably recorded (the
+/// held log entry, or the shred, tombstone and held-log clear). A throw from either is contained: it is counted
+/// on <see cref="WorkflowMetrics"/> and handed to <c>onFailure</c>, and the outcome stands. Both hooks are
+/// therefore at-most-once: a hook that failed is not run again.
+/// </para>
 /// </summary>
 public sealed class TerminationCoordinator(
     IInstanceKeyStore keys, ISubjectIndex index, int maxRetainingAttempts = 3, Func<int, Task>? backoffDelay = null,
     IHeldInstanceRegistry? heldRegistry = null, ISubjectMatcher? matcher = null, WorkflowMetrics? metrics = null,
-    IErasureTombstone? tombstone = null, IInstanceLeaseRegistry? leases = null)
+    IErasureTombstone? tombstone = null, IInstanceLeaseRegistry? leases = null, Action<ErasureFailure>? onFailure = null)
 {
     public async Task<TerminationOutcome> TerminateAsync(
         string instanceId, IErasureEvent contracts, IdempotencyKey idempotencyKey, TerminationTrigger trigger)
@@ -59,7 +75,8 @@ public sealed class TerminationCoordinator(
                     heldRegistry?.Record(new HeldInstance(
                         instanceId, idempotencyKey, attempts, DateTimeOffset.UtcNow, safeError));
                     metrics?.ShredHeld();
-                    await contracts.OnRetentionHeld(new RetentionHeldContext(instanceId, attempts, safeError));
+                    await RunHookAsync(instanceId, nameof(IErasureEvent.OnRetentionHeld),
+                        () => contracts.OnRetentionHeld(new RetentionHeldContext(instanceId, attempts, safeError)));
                     return TerminationOutcome.Held;
                 }
 
@@ -73,14 +90,46 @@ public sealed class TerminationCoordinator(
         // Forget the lease BEFORE the key goes. A crash between the two then leaves a live key with no lease, which
         // the sweep ages by its mint time (the safe direction) and a re-entry finishes. The other order would leave
         // a lease with no key, which a later generation of the same instance id could inherit.
+        // The tombstone goes first: a crash after it leaves a live key that refuses raises, and the re-entry above
+        // finishes the shred. Everything the termination owes is recorded before OnTerminated runs, so the hook is
+        // a notification only and its failure cannot lose any of it.
         leases?.Forget(instanceId);
+        RecordErasureTombstone(instanceId, trigger);
         keys.Destroy(instanceId);
         index.RemoveInstance(instanceId);
-        await contracts.OnTerminated(new TerminatedContext(instanceId));
         heldRegistry?.Clear(instanceId); // a re-drive that finally succeeded clears the quarantine.
-        RecordErasureTombstone(instanceId, trigger);
         metrics?.ShredCompleted();
+        await RunHookAsync(instanceId, nameof(IErasureEvent.OnTerminated),
+            () => contracts.OnTerminated(new TerminatedContext(instanceId, trigger)));
         return TerminationOutcome.Terminated;
+    }
+
+    // Runs a hook whose outcome is already durable. The throw is reported, not rethrown: rethrowing would make the
+    // caller treat a recorded outcome as a failed step or a failed pass.
+    private async Task RunHookAsync(string instanceId, string hook, Func<Task> run)
+    {
+        try
+        {
+            await run();
+        }
+        catch (Exception error)
+        {
+            ReportFailure(onFailure, metrics, new ErasureFailure(instanceId, hook, error));
+        }
+    }
+
+    // A failure callback must not turn a contained failure back into a thrown one.
+    internal static void ReportFailure(Action<ErasureFailure>? onFailure, WorkflowMetrics? metrics, ErasureFailure failure)
+    {
+        metrics?.ErasureFailed(failure.Stage);
+        try
+        {
+            onFailure?.Invoke(failure);
+        }
+        catch
+        {
+            // swallowed on purpose: reporting is best effort.
+        }
     }
 
     // A tombstone is recorded only for an ERASURE (a subject request or the abandoned-instance sweep, both
@@ -118,12 +167,21 @@ public sealed class TerminationCoordinator(
             return TerminationOutcome.Terminated;
         }
 
+        // A run that ended and is held for its retention extraction stays a retention hold. The re-drive can still
+        // finish that one; recording it as a park would take it out of the re-drive for good.
+        if (heldRegistry is not null
+            && heldRegistry.Held().Any(h => h.InstanceId == instanceId && h.Kind == HeldKind.RetentionHold))
+        {
+            return TerminationOutcome.Held;
+        }
+
         // Record the hold first, as on the termination path: a hook that throws cannot lose it.
         string safeError = SafeHeldError(instanceId, error);
         heldRegistry?.Record(new HeldInstance(
             instanceId, idempotencyKey, attempts, DateTimeOffset.UtcNow, safeError, HeldKind.Parked));
         metrics?.ShredHeld();
-        await contracts.OnRetentionHeld(new RetentionHeldContext(instanceId, attempts, safeError));
+        await RunHookAsync(instanceId, nameof(IErasureEvent.OnRetentionHeld),
+            () => contracts.OnRetentionHeld(new RetentionHeldContext(instanceId, attempts, safeError)));
         return TerminationOutcome.Held;
     }
 

@@ -23,6 +23,9 @@ public sealed class RavenDbInstanceLeaseRegistry : IInstanceLeaseRegistry
 
     public void Forget(string instanceId) => CompareExchangeOps.Delete<Doc>(_store, _prefix + instanceId);
 
+    public void ForgetIfUnchanged(InstanceLease expected) =>
+        CompareExchangeOps.DeleteIf<Doc>(_store, _prefix + expected.InstanceId, d => d.To() == expected);
+
     public IReadOnlyCollection<InstanceLease> Leases() => [.. CompareExchangeOps.List<Doc>(_store, _prefix).Select(d => d.To())];
 
     /// <summary>The compare-exchange value.</summary>

@@ -9,4 +9,7 @@ namespace SoEx.Workflow;
 /// <param name="ConsecutiveFailures">Failed passes since the last success — reset to 0 on any successful pass.</param>
 /// <param name="LastSuccessUtc">When the loop last completed a pass without throwing; <c>null</c> until the
 /// first success (a loop that has never succeeded is itself a signal).</param>
-public readonly record struct LoopPassHealth(int ConsecutiveFailures, DateTimeOffset? LastSuccessUtc);
+/// <param name="FailedInstances">Instances the last completed pass could not drive (a store or transport fault, an
+/// unreachable Manager). The pass itself completed and did the rest of its work, so this does not count as a
+/// failed pass; alert when it stays above zero. The instances keep their keys and the next pass retries them.</param>
+public readonly record struct LoopPassHealth(int ConsecutiveFailures, DateTimeOffset? LastSuccessUtc, long FailedInstances = 0);

@@ -218,7 +218,8 @@ impl MembershipPortable {
                 .await?
                 .into_inner();
             sequence += 1;
-            event_data = String::new(); // consumed by exactly the /step call above
+            // consumed by exactly the /step call above; a delay re-runs that step, so it gets the data again
+            let dispatched_data = std::mem::take(&mut event_data);
 
             match dto.kind.as_str() {
                 "complete" => {
@@ -235,6 +236,7 @@ impl MembershipPortable {
                 "next" => current = dto.payload,
                 "delay" => {
                     ctx.sleep(Duration::from_nanos((dto.timeout_ticks.max(0) as u64) * 100)).await?;
+                    event_data = dispatched_data;
                 }
                 "wait" => {
                     // Every branch parks on its own durable promise; they race each other AND the timer.

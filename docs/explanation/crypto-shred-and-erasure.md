@@ -41,7 +41,9 @@ OnRetaining ──▶ destroy the per-instance key (crypto-shred) ──▶ prun
    and write it to a separate store.
 2. If `OnRetaining` succeeds, the framework destroys the per-instance key.
 3. The framework prunes the subject from the subject index.
-4. `OnTerminated` does the bookkeeping after the shred.
+4. `OnTerminated` does the bookkeeping after the shred. It runs last, after the framework has recorded
+   everything that the termination owes. A failure of the hook is reported, and the shred stays. The
+   framework does not call the hook again.
 
 The data that you retain must be PII-free. Do not write it back into the workflow state. The shred makes
 that state unrecoverable. Do not write it into the result. The journal keeps the result in clear text.
@@ -50,8 +52,9 @@ If the extraction fails after its retry boundary, the framework holds the instan
 quarantine. The framework then does three things:
 
 - It keeps the key.
-- It stops the automatic retry.
-- It flags the instance for an audited re-drive.
+- It stops the retries of the termination itself.
+- It records the instance as a retention hold. The re-drive pass of the maintenance runner tries the
+  extraction again on its own schedule (every 5 minutes by default). An operator can also re-drive it.
 
 The unmet retention obligation thus stays recorded and visible. See
 [Run erasure maintenance](../how-to/run-erasure-maintenance.md).

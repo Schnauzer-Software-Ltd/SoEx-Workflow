@@ -106,7 +106,8 @@ public sealed class StatechartOptions
         return value.ValueKind switch
         {
             JsonValueKind.String => value.GetString(),
-            JsonValueKind.Number => value.TryGetInt64(out long whole) ? whole : value.GetDouble(),
+            // Boxed apart: a conditional of long and double has type double, which would widen the long.
+            JsonValueKind.Number => value.TryGetInt64(out long whole) ? (object)whole : value.GetDouble(),
             JsonValueKind.True => true,
             JsonValueKind.False => false,
             JsonValueKind.Null => null,

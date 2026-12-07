@@ -20,8 +20,9 @@ public sealed class WorkflowMetrics : IDisposable
     private readonly Counter<long> _stepsExecuted;
     private readonly Counter<long> _stepsFailed;
     private readonly Counter<long> _shreds;             // tag: outcome = complete | held
-    private readonly Counter<long> _sweptInstances;     // tag: state = complete | held | unresolved
+    private readonly Counter<long> _sweptInstances;     // tag: state = complete | held | failed | unresolved
     private readonly Counter<long> _deadlineEscalations;
+    private readonly Counter<long> _erasureFailures;    // tag: stage = OnTerminated | OnRetentionHeld | erase | sweep | ...
 
     public WorkflowMetrics(IMeterFactory? meterFactory = null)
     {
@@ -34,10 +35,13 @@ public sealed class WorkflowMetrics : IDisposable
             "soex.workflow.shreds", unit: "{instance}", description: "Termination outcomes; tag outcome=complete|held.");
         _sweptInstances = _meter.CreateCounter<long>(
             "soex.workflow.sweep.instances", unit: "{instance}",
-            description: "Instances handled by an erasure sweep pass; tag state=complete|held|unresolved.");
+            description: "Instances handled by an erasure sweep pass; tag state=complete|held|failed|unresolved.");
         _deadlineEscalations = _meter.CreateCounter<long>(
             "soex.workflow.erasure.deadline_escalations", unit: "{request}",
             description: "Erasure requests whose statutory deadline was escalated.");
+        _erasureFailures = _meter.CreateCounter<long>(
+            "soex.workflow.erasure.failures", unit: "{failure}",
+            description: "Failures the erasure machinery contained; tag stage=OnTerminated|OnRetentionHeld|erase|sweep|held-redrive|deadline-review|lease-renew.");
     }
 
     public void StepExecuted() => _stepsExecuted.Add(1);
@@ -46,12 +50,18 @@ public sealed class WorkflowMetrics : IDisposable
     public void ShredHeld() => _shreds.Add(1, new KeyValuePair<string, object?>("outcome", "held"));
     public void DeadlineEscalated() => _deadlineEscalations.Add(1);
 
-    /// <summary>Records a swept instance under its resulting <see cref="ErasureState"/> (complete/held/unresolved).</summary>
+    /// <summary>Records a contained erasure failure: a hook that threw after a durable record, or an instance a
+    /// maintenance pass could not drive. <paramref name="stage"/> is a fixed name, never an instance id.</summary>
+    public void ErasureFailed(string stage) =>
+        _erasureFailures.Add(1, new KeyValuePair<string, object?>("stage", stage));
+
+    /// <summary>Records a swept instance under its resulting <see cref="ErasureState"/> (complete/held/failed/unresolved).</summary>
     public void Swept(ErasureState state) =>
         _sweptInstances.Add(1, new KeyValuePair<string, object?>("state", state switch
         {
             ErasureState.Complete => "complete",
             ErasureState.Held => "held",
+            ErasureState.Failed => "failed",
             _ => "unresolved",
         }));
 

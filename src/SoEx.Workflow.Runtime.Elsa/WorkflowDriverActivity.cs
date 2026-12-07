@@ -112,6 +112,7 @@ public sealed class WorkflowDriverActivity : Activity
         ActivityExecutionContext context, Bound bound, byte[] current, byte[] eventData)
     {
         (IGovernedStep step, _, string sagaInstanceId) = bound;
+        byte[] dispatchedData = [];
 
         while (true)
         {
@@ -124,7 +125,9 @@ public sealed class WorkflowDriverActivity : Activity
                 action = await DispatchWithRetryAsync(bound, current, eventData, seq);
 
                 // The raise that resumed this activity feeds exactly the one step it resumed into; clear it
-                // before the loop continues so it cannot travel on to a later step of the same run.
+                // before the loop continues so it cannot travel on to a later step of the same run. A Delay
+                // re-runs that same step, so the Delay timer carries it (see TimerMetadata).
+                dispatchedData = eventData;
                 eventData = [];
 
                 // Fold in whatever this step enrolled before the switch below guards or seals anything. Inside
@@ -196,7 +199,7 @@ public sealed class WorkflowDriverActivity : Activity
                         Stimulus = $"{TimerBookmark}:{_sequence}",
                         Callback = OnResume,
                         AutoBurn = true,
-                        Metadata = TimerMetadata(delay.Duration, current),
+                        Metadata = TimerMetadata(delay.Duration, current, dispatchedData),
                     });
                     return;
 
@@ -223,7 +226,7 @@ public sealed class WorkflowDriverActivity : Activity
             attempt++;
             try
             {
-                return (await bound.Step.DispatchGovernedAsync(current, eventData, bound.SagaInstanceId, seq)) as WorkflowAction
+                return (await Options.WithinStepTimeout(bound.Step.DispatchGovernedAsync(current, eventData, bound.SagaInstanceId, seq))) as WorkflowAction
                     ?? throw new InvalidOperationException($"the '{bound.Step.OperationName}' operation did not return a {nameof(WorkflowAction)}");
             }
             catch (Exception ex) when (Options.ShouldRetry(attempt, ex))
@@ -238,11 +241,22 @@ public sealed class WorkflowDriverActivity : Activity
     // scans due __timer bookmarks and resumes them (see the runtime matrix / operate-in-production guide). Elsa
     // is checkpoint/resume (not replay), so reading the wall clock here is deterministic-safe. onTimeout is the
     // sealed step to resume into when the timer fires.
-    private static Dictionary<string, string> TimerMetadata(TimeSpan after, byte[] onTimeoutSealed) => new()
+    // eventData is the sealed raise-time data of a Delay: the timer re-runs the step that received it, so it
+    // carries the data again (ElsaEventPayload.ResolveTimer reads it back).
+    private static Dictionary<string, string> TimerMetadata(TimeSpan after, byte[] onTimeoutSealed, byte[]? eventData = null)
     {
-        ["dueAt"] = DateTimeOffset.UtcNow.Add(after).ToString("O"),
-        ["onTimeout"] = Convert.ToBase64String(onTimeoutSealed),
-    };
+        var metadata = new Dictionary<string, string>
+        {
+            ["dueAt"] = DateTimeOffset.UtcNow.Add(after).ToString("O"),
+            ["onTimeout"] = Convert.ToBase64String(onTimeoutSealed),
+        };
+        if (eventData is { Length: > 0 })
+        {
+            metadata[ElsaEventPayload.TimerEventDataKey] = Convert.ToBase64String(eventData);
+        }
+
+        return metadata;
+    }
 
     private static byte[] DecodeInput(ActivityExecutionContext context, string key)
     {

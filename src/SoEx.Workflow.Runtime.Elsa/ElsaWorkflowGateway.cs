@@ -1,4 +1,5 @@
 using Elsa.Common.Models;
+using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
@@ -36,11 +37,16 @@ public sealed class ElsaWorkflowGateway(
 
         // Elsa maps the logical id to a CorrelationId and mints its own instance id per create, so it does not
         // dedupe on our id — a duplicate would spawn a second instance sharing the correlation (and confuse the
-        // raise-side lookup). Detect an existing correlated instance up front and reject it, so the same
-        // already-exists signal reaches the caller here as on the engines that enforce it natively.
-        WorkflowInstance? existing = await services.GetRequiredService<IWorkflowInstanceStore>()
-            .FindAsync(new WorkflowInstanceFilter { CorrelationId = instanceId });
-        if (existing is not null)
+        // raise-side lookup). Detect a RUNNING correlated instance up front and reject it, so the same
+        // already-exists signal reaches the caller here as on the engines that enforce it natively. A finished
+        // instance does not count: its id may start a new generation, as on InProc.
+        //
+        // The check and the create run under a lock on the id, so two concurrent starts cannot both pass the
+        // check. The lock comes from Elsa's IDistributedLockProvider: it reaches as far as the provider the host
+        // registers (Elsa's default is a file lock, so one machine). With no provider, an in-process lock.
+        await using IAsyncDisposable startLock = await StartLock.AcquireAsync(services, instanceId);
+
+        if (await RunningAsync(instanceId) is { Count: > 0 })
         {
             throw new WorkflowInstanceAlreadyExistsException(instanceId);
         }
@@ -53,6 +59,11 @@ public sealed class ElsaWorkflowGateway(
             Input = new Dictionary<string, object> { ["seed"] = Convert.ToBase64String(sealedSeed) },
         });
     }
+
+    // The correlated instances that have not finished (Running covers suspended ones: Suspended is a sub-status).
+    private async Task<List<WorkflowInstance>> RunningAsync(string instanceId) =>
+        [.. await services.GetRequiredService<IWorkflowInstanceStore>().FindManyAsync(
+            new WorkflowInstanceFilter { CorrelationId = instanceId, WorkflowStatus = WorkflowStatus.Running })];
 
     public async Task RaiseEventAsync(string instanceId, string eventName, byte[]? sealedPayload = null, string? raiseId = null)
     {
@@ -67,9 +78,17 @@ public sealed class ElsaWorkflowGateway(
         // Finds the parked instance by correlation, resolves the payload against the bookmark, resumes it.
         async Task<byte[]> ResumeOnce()
         {
-            WorkflowInstance instance = await services.GetRequiredService<IWorkflowInstanceStore>()
-                    .FindAsync(new WorkflowInstanceFilter { CorrelationId = instanceId })
-                ?? throw new InvalidOperationException($"no Elsa workflow instance is correlated to '{instanceId}'");
+            // Only a running instance can take the raise. An id whose earlier generation finished keeps that
+            // finished instance in the store, so a lookup that ignored the status could pick it up.
+            List<WorkflowInstance> running = await RunningAsync(instanceId);
+            WorkflowInstance instance = running.Count switch
+            {
+                0 => throw new InvalidOperationException($"no running Elsa workflow instance is correlated to '{instanceId}'"),
+                1 => running[0],
+                _ => throw new InvalidOperationException(
+                    $"{running.Count} running Elsa workflow instances are correlated to '{instanceId}'; the raise cannot choose one. " +
+                    "Terminate the extra instances."),
+            };
 
             Bookmark bookmark = instance.WorkflowState.Bookmarks.FirstOrDefault(b => b.Name == eventName)
                 ?? throw new InvalidOperationException($"instance '{instanceId}' is not waiting on '{eventName}'");

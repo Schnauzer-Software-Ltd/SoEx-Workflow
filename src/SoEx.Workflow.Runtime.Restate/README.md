@@ -22,7 +22,7 @@ different native flow, build a separate sidecar. The PiiMaker example does this 
 - The termination is a final `/gov-terminate` call.
 
 The consumer writes the .NET host for `/gov-step` and `/gov-terminate`. This package does not contain
-it. The Tier-2 test `RestateNativeStepTests` builds one inline as the worked example.
+it. The table below gives the callbacks that the host must serve.
 
 | Flow step | Restate primitive | .NET callback |
 |---|---|---|

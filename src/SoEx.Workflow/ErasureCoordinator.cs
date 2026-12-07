@@ -29,6 +29,10 @@ public sealed record SweepReport(IReadOnlyList<InstanceErasureOutcome> Outcomes,
 
     /// <summary>Aged instances that could not shred (retention obligation unmet) and were quarantined.</summary>
     public int Held => Outcomes.Count(o => o.State == ErasureState.Held);
+
+    /// <summary>Aged instances the pass could not drive (a store or transport fault); they keep their keys and the
+    /// next pass tries them again.</summary>
+    public int Failed => Outcomes.Count(o => o.State == ErasureState.Failed);
 }
 
 /// <summary>
@@ -49,6 +53,13 @@ public sealed record ErasureResult(
 /// force-terminations through the <see cref="TerminationCoordinator"/> (crypto-shred +
 /// index prune, or quarantine on extraction failure), and reports the whole thing at the
 /// available fidelity. It composes the existing seams; it adds no new policy.
+/// <para>
+/// Every pass drives its instances one at a time and contains a failure to the instance it hit: that instance is
+/// reported as <see cref="ErasureState.Failed"/> (its key stays, so a later pass retries it), the failure goes to
+/// <c>onFailure</c> and <see cref="WorkflowMetrics"/>, and the pass carries on with the next instance. One
+/// unreachable Manager therefore cannot stop the erasure of another Manager's instances. Cancellation of the pass
+/// itself still ends the pass.
+/// </para>
 /// </summary>
 public sealed class ErasureCoordinator(
     ISubjectIndex index,
@@ -61,8 +72,28 @@ public sealed class ErasureCoordinator(
     IHeldInstanceRegistry? heldRegistry = null,
     IErasureRequestRegistry? requestRegistry = null,
     WorkflowMetrics? metrics = null,
-    IInstanceLeaseRegistry? leases = null)
+    IInstanceLeaseRegistry? leases = null,
+    Action<ErasureFailure>? onFailure = null)
 {
+    // Drives one instance and keeps its failure to that instance. Resolution is inside the guard as well: a
+    // resolver that throws for one id must not end the pass for the others.
+    private async Task<ErasureState> DriveAsync(
+        string stage, string instanceId, Func<Task<ErasureState>> drive, CancellationToken cancellation = default)
+    {
+        try
+        {
+            return await drive();
+        }
+        catch (Exception error) when (!(error is OperationCanceledException && cancellation.IsCancellationRequested))
+        {
+            TerminationCoordinator.ReportFailure(onFailure, metrics, new ErasureFailure(instanceId, stage, error));
+            return ErasureState.Failed;
+        }
+    }
+
+    private static ErasureState StateOf(TerminationOutcome outcome) =>
+        outcome == TerminationOutcome.Terminated ? ErasureState.Complete : ErasureState.Held;
+
     /// <param name="request">The erasure request (its <c>ReceivedAt</c> anchors the legal clock).</param>
     /// <param name="resolve">
     /// Resolves an instance id to its <see cref="ErasureTarget"/>. Returns <c>null</c> for an
@@ -104,30 +135,26 @@ public sealed class ErasureCoordinator(
 
         foreach (string instanceId in ids)
         {
-            if (resolve(instanceId) is not { } target)
+            ErasureAction action = ErasureAction.ForceTerminate;
+            ErasureState state = await DriveAsync("erase", instanceId, async () =>
             {
-                // unresolved — surfaced, never silently dropped
-                states[instanceId] = ErasureState.Requested;
-                outcomes.Add(new InstanceErasureOutcome(instanceId, ErasureAction.ForceTerminate, ErasureState.Requested));
-                continue;
-            }
+                if (resolve(instanceId) is not { } target)
+                {
+                    return ErasureState.Requested; // unresolved — surfaced, never silently dropped
+                }
 
-            ErasureAction action = planner.Decide(deadline, target.MaxRemainingDuration);
-            ErasureState state;
+                action = planner.Decide(deadline, target.MaxRemainingDuration);
+                if (action == ErasureAction.CompleteNaturally)
+                {
+                    // Leave it: it self-erases at its natural termination within the window.
+                    // Force-terminating a (possibly multi-subject) instance to satisfy one request
+                    // would damage co-subjects' still-lawful processing.
+                    return ErasureState.InProgress;
+                }
 
-            if (action == ErasureAction.CompleteNaturally)
-            {
-                // Leave it: it self-erases at its natural termination within the window.
-                // Force-terminating a (possibly multi-subject) instance to satisfy one request
-                // would damage co-subjects' still-lawful processing.
-                state = ErasureState.InProgress;
-            }
-            else
-            {
-                TerminationOutcome outcome = await termination.TerminateAsync(
-                    instanceId, target.Contracts, target.IdempotencyKey, TerminationTrigger.ErasureRequest);
-                state = outcome == TerminationOutcome.Terminated ? ErasureState.Complete : ErasureState.Held;
-            }
+                return StateOf(await termination.TerminateAsync(
+                    instanceId, target.Contracts, target.IdempotencyKey, TerminationTrigger.ErasureRequest));
+            });
 
             states[instanceId] = state;
             outcomes.Add(new InstanceErasureOutcome(instanceId, action, state));
@@ -158,6 +185,9 @@ public sealed class ErasureCoordinator(
 
         /// <summary>Held instances that still could not extract and remain quarantined.</summary>
         public int StillHeld => Outcomes.Count(o => o.State == ErasureState.Held);
+
+        /// <summary>Held instances the pass could not drive (a store or transport fault); tried again next pass.</summary>
+        public int Failed => Outcomes.Count(o => o.State == ErasureState.Failed);
     }
 
     /// <summary>One instance whose statutory deadline is at risk while it was left to complete naturally.</summary>
@@ -168,6 +198,9 @@ public sealed class ErasureCoordinator(
     {
         /// <summary>Instances force-terminated because their deadline was at risk.</summary>
         public int Forced => Escalated.Count(o => o.State == ErasureState.Complete);
+
+        /// <summary>At-risk instances the pass could not drive (a store or transport fault); tried again next pass.</summary>
+        public int Failed => Escalated.Count(o => o.State == ErasureState.Failed);
     }
 
     /// <summary>
@@ -195,17 +228,18 @@ public sealed class ErasureCoordinator(
                 continue;
             }
 
-            if (resolve(held.InstanceId) is not { } target)
+            ErasureState state = await DriveAsync("held-redrive", held.InstanceId, async () =>
             {
-                outcomes.Add(new InstanceErasureOutcome(held.InstanceId, ErasureAction.ForceTerminate, ErasureState.Held));
-                continue;
-            }
+                if (resolve(held.InstanceId) is not { } target)
+                {
+                    return ErasureState.Held;
+                }
 
-            // Replay under the key the original attempt used (carried on the held entry), not the maintenance
-            // target's generic ("terminal", 0): a consumer's OnRetaining is keyed by it, so re-driving under a
-            // different key would write the retention a second time. The target supplies only the contracts/bound.
-            TerminationOutcome outcome = await termination.ReDriveAsync(held.InstanceId, target.Contracts, held.IdempotencyKey);
-            ErasureState state = outcome == TerminationOutcome.Terminated ? ErasureState.Complete : ErasureState.Held;
+                // Replay under the key the original attempt used (carried on the held entry), not the maintenance
+                // target's generic ("terminal", 0): a consumer's OnRetaining is keyed by it, so re-driving under a
+                // different key would write the retention a second time. The target supplies only the contracts/bound.
+                return StateOf(await termination.ReDriveAsync(held.InstanceId, target.Contracts, held.IdempotencyKey));
+            });
             outcomes.Add(new InstanceErasureOutcome(held.InstanceId, ErasureAction.ForceTerminate, state));
         }
 
@@ -251,20 +285,23 @@ public sealed class ErasureCoordinator(
                     continue; // still comfortably within the statutory window.
                 }
 
-                if (onEscalate is not null)
+                string requestId = open.RequestId;
+                DateTimeOffset deadline = open.Deadline;
+                ErasureState state = await DriveAsync("deadline-review", instanceId, async () =>
                 {
-                    await onEscalate(new DeadlineEscalation(open.RequestId, instanceId, open.Deadline, open.Deadline - now));
-                }
+                    if (onEscalate is not null)
+                    {
+                        await onEscalate(new DeadlineEscalation(requestId, instanceId, deadline, deadline - now));
+                    }
 
-                if (resolve(instanceId) is not { } target)
-                {
-                    escalated.Add(new InstanceErasureOutcome(instanceId, ErasureAction.ForceTerminate, ErasureState.Requested));
-                    continue;
-                }
+                    if (resolve(instanceId) is not { } target)
+                    {
+                        return ErasureState.Requested;
+                    }
 
-                TerminationOutcome outcome = await termination.TerminateAsync(
-                    instanceId, target.Contracts, target.IdempotencyKey, TerminationTrigger.ErasureRequest);
-                ErasureState state = outcome == TerminationOutcome.Terminated ? ErasureState.Complete : ErasureState.Held;
+                    return StateOf(await termination.TerminateAsync(
+                        instanceId, target.Contracts, target.IdempotencyKey, TerminationTrigger.ErasureRequest));
+                });
                 if (state == ErasureState.Complete)
                 {
                     requestRegistry.Resolve(open.RequestId, instanceId);
@@ -365,17 +402,13 @@ public sealed class ErasureCoordinator(
                 break;
             }
 
-            if (resolve(instance.InstanceId) is not { } target)
-            {
-                // unresolved — surfaced, never silently dropped; the key survives for a later pass
-                outcomes.Add(new InstanceErasureOutcome(instance.InstanceId, ErasureAction.ForceTerminate, ErasureState.Requested));
-                metrics?.Swept(ErasureState.Requested);
-                continue;
-            }
-
-            TerminationOutcome outcome = await termination.TerminateAsync(
-                target.InstanceId, target.Contracts, target.IdempotencyKey, TerminationTrigger.ErasureRequest);
-            ErasureState state = outcome == TerminationOutcome.Terminated ? ErasureState.Complete : ErasureState.Held;
+            // unresolved — surfaced as Requested, never silently dropped; the key survives for a later pass
+            ErasureState state = await DriveAsync("sweep", instance.InstanceId, async () =>
+                resolve(instance.InstanceId) is not { } target
+                    ? ErasureState.Requested
+                    : StateOf(await termination.TerminateAsync(
+                        target.InstanceId, target.Contracts, target.IdempotencyKey, TerminationTrigger.ErasureRequest)),
+                cancellationToken);
             outcomes.Add(new InstanceErasureOutcome(instance.InstanceId, ErasureAction.ForceTerminate, state));
             metrics?.Swept(state);
         }
@@ -387,10 +420,18 @@ public sealed class ErasureCoordinator(
         if (leases is not null)
         {
             HashSet<string> liveIds = [.. live.Select(l => l.InstanceId)];
-            foreach (string orphan in leased.Keys.Where(id => !liveIds.Contains(id)))
+            foreach (InstanceLease orphan in leased.Values.Where(l => !liveIds.Contains(l.InstanceId)))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                leases.Forget(orphan);
+
+                // Compare-and-forget: the snapshot is from the start of the pass. A generation started under the same
+                // id since then has a key and a newer lease, and both must survive.
+                if (liveInstances.Has(orphan.InstanceId))
+                {
+                    continue;
+                }
+
+                leases.ForgetIfUnchanged(orphan);
                 pruned++;
             }
         }

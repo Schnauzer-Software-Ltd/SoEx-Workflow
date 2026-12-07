@@ -100,6 +100,7 @@ public readonly record struct InstanceLease(string InstanceId, DateTimeOffset Re
 | `Renew(InstanceLease lease)` | Records the lease, or replaces the lease of that instance. The last write wins. |
 | `Forget(string instanceId)` | Removes the lease of an instance (idempotent). |
 | `Leases()` | Returns all the leases. |
+| `ForgetIfUnchanged(InstanceLease expected)` | Removes the lease only if it is still equal to `expected`. The sweep uses it to remove the lease of an instance that has gone. The shipped registries compare and remove in one atomic operation. The default interface member reads and then removes; override it in a custom durable registry. |
 
 The step workers write the leases. The sweep reads them. If these run in different processes, use one
 durable implementation for all of them.

@@ -14,7 +14,14 @@ namespace SoEx.Workflow.Runtime.Temporal;
 [Workflow]
 public sealed class WorkflowOrchestration
 {
-    private readonly Dictionary<string, byte[]> _events = new();
+    private readonly Dictionary<string, Queue<byte[]>> _events = new();
+
+    // Raises of one event name that arrive before the wait are queued, and each wait takes the oldest, as on
+    // Durable Task. Histories recorded before the queue kept only the latest raise; the patch marker keeps their
+    // replay on that behaviour. Memoised: Patched is asked once per run, so replay and live agree.
+    private bool? _queueRaises;
+    private bool QueueRaises => _queueRaises ??= Wf.Patched(RaiseQueuePatch);
+    internal const string RaiseQueuePatch = "soex-raise-queue";
 
     // Raise ids already handled — the per-instance idempotency state. Signals are delivered to workflow
     // code one at a time and in the same order on every replay, so this set rebuilds deterministically.
@@ -23,10 +30,12 @@ public sealed class WorkflowOrchestration
     // The step activity now carries a BOUNDED retry policy mapped from the cross-runtime step options — the old
     // options had no RetryPolicy, so the server default retried a failing step forever, silently. When the
     // bounded attempts are spent the activity throws and the catch below parks the instance (park-before-shred).
-    private static readonly ActivityOptions ActivityOptions = new()
+    // The policy is the one the instance was started with (its input), so it is the same on every replay and
+    // travels into each continue-as-new generation.
+    private static ActivityOptions ActivityOptionsFor(WorkflowStepOptions policy) => new()
     {
-        StartToCloseTimeout = WorkflowStepOptions.Default.StepTimeout ?? TimeSpan.FromMinutes(1),
-        RetryPolicy = TemporalStepOptions.RetryPolicyFrom(WorkflowStepOptions.Default),
+        StartToCloseTimeout = policy.StepTimeout ?? TimeSpan.FromMinutes(1),
+        RetryPolicy = TemporalStepOptions.RetryPolicyFrom(policy),
     };
 
     // The termination-on-failure path runs under a detached cancellation token: when a workflow is cancelled the
@@ -39,8 +48,10 @@ public sealed class WorkflowOrchestration
     // key (InstanceId, DtoType, Sequence) stays unique for the instance's whole life — a fresh generation
     // must not reuse sequence 0 and collide with the previous generation's first step.
     [WorkflowRun]
-    public async Task<byte[]> Run(byte[] seed, long startSequence = 0)
+    public async Task<byte[]> Run(byte[] seed, long startSequence = 0, StepPolicy? stepPolicy = null)
     {
+        WorkflowStepOptions policy = stepPolicy?.ToOptions() ?? WorkflowStepOptions.Default;
+        ActivityOptions ActivityOptions = ActivityOptionsFor(policy);
         byte[] current = seed;
         long sequence = startSequence;
         // Raise-time event data waiting to be handed to the next step activity. It belongs to exactly one
@@ -55,6 +66,7 @@ public sealed class WorkflowOrchestration
                 long step = sequence++;
                 WorkflowActionDto action = await Wf.ExecuteActivityAsync(
                     (WorkflowActivities a) => a.RunStep(new StepInput(current, step, eventData)), ActivityOptions);
+                byte[] dispatchedData = eventData;
                 eventData = [];
 
                 switch (action.Kind)
@@ -74,10 +86,13 @@ public sealed class WorkflowOrchestration
 
                     case "delay":
                         await Wf.DelayAsync(TimeSpan.FromTicks(action.TimeoutTicks));
+                        // A Delay re-runs the same continuation after the timer, so it gets the same raise-time data again: the data
+                        // belongs to that one continuation, not to one attempt at it.
+                        eventData = dispatchedData;
                         break;
 
                     case "loop":
-                        throw Wf.CreateContinueAsNewException((WorkflowOrchestration wf) => wf.Run(action.Payload, sequence));
+                        throw Wf.CreateContinueAsNewException((WorkflowOrchestration wf) => wf.Run(action.Payload, sequence, stepPolicy));
 
                     default:
                         throw new InvalidOperationException($"unhandled action kind: {action.Kind}");
@@ -107,7 +122,7 @@ public sealed class WorkflowOrchestration
             {
                 await Wf.ExecuteActivityAsync(
                     (WorkflowActivities a) => a.Quarantine(
-                        new QuarantineInput(sequence, WorkflowStepOptions.Default.EffectiveMaxAttempts, ex.Message)),
+                        new QuarantineInput(sequence, policy.EffectiveMaxAttempts, ex.Message)),
                     TerminationOnFailureOptions);
             }
 
@@ -151,7 +166,17 @@ public sealed class WorkflowOrchestration
     // code, in the same order on every replay.
     private byte[]? Consume(string name)
     {
-        _events.Remove(name, out byte[]? payload);
+        if (!_events.TryGetValue(name, out Queue<byte[]>? queue))
+        {
+            return null;
+        }
+
+        byte[] payload = queue.Dequeue();
+        if (queue.Count == 0)
+        {
+            _events.Remove(name);
+        }
+
         return payload;
     }
 
@@ -180,7 +205,15 @@ public sealed class WorkflowOrchestration
             return Task.CompletedTask;
         }
 
-        _events[name] = payload;
+        if (QueueRaises && _events.TryGetValue(name, out Queue<byte[]>? queue))
+        {
+            queue.Enqueue(payload);
+        }
+        else
+        {
+            _events[name] = new Queue<byte[]>([payload]);
+        }
+
         return Task.CompletedTask;
     }
 }
