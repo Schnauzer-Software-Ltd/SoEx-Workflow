@@ -17,7 +17,7 @@ public sealed class WorkflowSeam
 {
     /// <summary>One flow's wiring: how to start/raise events on it and how to seal its steps.
     /// <paramref name="Erasure"/> resolves the erasure contract of the Manager that owns the flow, when the host
-    /// declared one with <see cref="Connect{TErasure}"/>; <c>null</c> when it did not.</summary>
+    /// declared one with <see cref="Connect{TErasure}"/>; <c>null</c> when it did not.
     /// <paramref name="MaxRemainingDuration"/> is the longest an instance of the flow can still run; an erasure
     /// request lets an instance that ends before its statutory deadline complete naturally. <c>null</c> = unbounded
     /// (the erasure always terminates it).</summary>
